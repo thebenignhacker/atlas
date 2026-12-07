@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { getReadDb, getMeta } from "@/lib/db";
 import { ownerSnapshotPath, publicSnapshotPath } from "@/lib/paths";
@@ -390,6 +391,9 @@ function sanitizeRepo(repo: RepoWithSignals): RepoWithSignals {
 /** A commit time as milliseconds since the epoch (instantOf, lib/util/date). */
 const commitInstant = (at: string | null): number => instantOf(at);
 
+/** An activity event's id: the md5 of published values, as the scan writes ids. */
+const md5 = (s: string): string => crypto.createHash("md5").update(s).digest("hex");
+
 /** The commit sha an activity event's meta records ({"sha": ...}), or null. */
 function metaSha(meta: string | null): string | null {
   if (meta === null) return null;
@@ -676,34 +680,65 @@ export function generatePublicSnapshot(): PublicSnapshot {
       )
       .sort((a, b) => newestFirst(a.lastCommitAt, b.lastCommitAt));
 
-    // Each publishable clone's events are published under its card's slug. An
-    // event of another clone than the card's own is published with a meta of
-    // its sha and the card's name (the shape the scan writes), or with none
-    // when its meta records no sha, so its meta does not name the directory of
-    // a clone that is not a card. The scan writes an event per commit per clone
+    // One instant for the whole artifact: `generatedAt` and every section's
+    // `builtAt` must be the same clock reading, or comparing them later reports
+    // drift that is really just two `new Date()` calls. It is also the scan
+    // time of every published activity event.
+    const builtAt = new Date().toISOString();
+
+    // The public activity list is a projection. The events of publishable
+    // clones are selected first and the limit applies to those, so rows of
+    // clones that are not published cannot push a published repository's
+    // events out of the list. Each event is then built field by field from
+    // values the list itself shows, never by copying the store's row: the slug
+    // is the card's, the title is redacted, the meta is the short sha and the
+    // card's name (or none when the row records no sha), the id is derived
+    // from the card's slug and that sha (from the card's slug, the type, the
+    // title and the time when there is no sha), and the scan time is the build
+    // time. The scan writes an event per commit per clone
     // (lib/scanners/activity.ts), so a commit two clones hold can be in the
     // table twice: an event whose meta names a sha already published for the
     // same card, with the same type, time and title, is dropped, and the card's
     // own clone's event is the copy kept.
     const activity: ActivityEvent[] = [];
     const commitIndex = new Map<string, number>();
-    for (const e of db
-      .prepare(`SELECT * FROM activity ORDER BY ${ACTIVITY_NEWEST_FIRST} LIMIT 4000`)
-      .all() as ActivityEvent[]) {
-      const card = e.repoSlug ? cardOf.get(e.repoSlug) : undefined;
+    const activityRows = db
+      .prepare(
+        `SELECT repoSlug, type, title, ts, meta FROM activity
+         WHERE repoSlug IN (SELECT value FROM json_each(?))
+         ORDER BY ${ACTIVITY_NEWEST_FIRST} LIMIT 4000`
+      )
+      .all(JSON.stringify([...cardOf.keys()])) as {
+      repoSlug: string;
+      type: ActivityEvent["type"];
+      title: string | null;
+      ts: string;
+      meta: string | null;
+    }[];
+    for (const e of activityRows) {
+      const card = cardOf.get(e.repoSlug);
       if (card === undefined) continue;
       const own = e.repoSlug === card.slug;
-      const sha = metaSha(e.meta);
-      const meta = own
-        ? e.meta
-        : sha === null
+      const storedSha = metaSha(e.meta);
+      const title = redact(e.title) ?? "";
+      const meta =
+        storedSha === null
           ? null
-          : JSON.stringify({ sha, repo: card.name });
+          : redact(JSON.stringify({ sha: storedSha.slice(0, 8), repo: card.name }));
+      // The sha as the published meta shows it.
+      const sha = metaSha(meta);
+      const id =
+        sha === null
+          ? md5(JSON.stringify([card.slug, e.type, title, e.ts]))
+          : md5(`${card.slug}:${sha}`);
       const event: ActivityEvent = {
-        ...e,
+        id,
         repoSlug: card.slug,
-        title: redact(e.title) ?? "",
-        meta: redact(meta),
+        type: e.type,
+        title,
+        ts: e.ts,
+        meta,
+        scannedAt: builtAt,
       };
       if (sha === null) {
         activity.push(event);
@@ -774,11 +809,6 @@ export function generatePublicSnapshot(): PublicSnapshot {
       redactNames,
       now: new Date(),
     });
-
-    // One instant for the whole artifact: `generatedAt` and every section's
-    // `builtAt` must be the same clock reading, or comparing them later reports
-    // drift that is really just two `new Date()` calls.
-    const builtAt = new Date().toISOString();
 
     // Freshness for the PUBLIC artifact is re-derived from the published arrays,
     // never taken from the database totals. `max(updatedAt)` over every card, or
