@@ -7,6 +7,7 @@ import {
   distinctiveTokens,
   hiddenNameLeak,
   listedIdentifierLeak,
+  namePattern,
   sensitiveRepoClones,
   snapshotPath,
 } from "@/lib/snapshot";
@@ -28,17 +29,46 @@ const pathish = /(?:\/(?:Users|home|root|var|tmp|private|opt|mnt)\/|~\/|\\\\)/;
  * Aborts (non-zero exit, no file written) if any check fails.
  */
 function main() {
-  const snapshot = generatePublicSnapshot();
+  // The generator stops (throws) on a repository name the shared rule cannot
+  // read (namePattern in lib/snapshot). Fail closed: no artifact, non-zero exit.
+  let snapshot: ReturnType<typeof generatePublicSnapshot>;
+  try {
+    snapshot = generatePublicSnapshot();
+  } catch (e) {
+    console.error("atlas: SNAPSHOT ABORTED — sanitization failed:");
+    console.error(`  - ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
   const json = JSON.stringify(snapshot, null, 2);
 
   const violations: string[] = [];
 
+  // A name the shared rule cannot read (it holds no letter or digit) stops the
+  // build; an absent or empty value is not a name and is skipped by callers.
+  const unmatchable = (who: string, name: string): void => {
+    violations.push(
+      `${who}: the name "${name}" cannot be matched as a whole token (it holds no letter or digit)`
+    );
+  };
+  const readable = (name: string): boolean => {
+    try {
+      namePattern(name, false);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // 1) Home dir + username must not appear ANYWHERE (path, owner, URL, text).
+  //    The username is read by the shared rule, in its own letter case.
   const home = os.homedir();
   const username = path.basename(home);
   if (json.includes(home)) violations.push(`home directory path "${home}" present`);
-  if (new RegExp(`\\b${username}\\b`).test(json))
-    violations.push(`system username "${username}" present (check repo owners/URLs)`);
+  if (username) {
+    if (!readable(username)) unmatchable("system username", username);
+    else if (new RegExp(namePattern(username, false)).test(json))
+      violations.push(`system username "${username}" present (check repo owners/URLs)`);
+  }
 
   // 2) No private/fork repo names anywhere (incl. bare references in commit
   //    messages, descriptions, AI summaries). FAIL CLOSED if the DB is absent.
@@ -52,9 +82,21 @@ function main() {
     );
   } else {
     const db = new Database(gateDbPath, { readonly: true });
-    const hidden = db
-      .prepare("SELECT name FROM repos WHERE visibility != 'public' OR isFork = 1")
-      .all() as { name: string }[];
+    // Each hidden row goes by its directory name and, when it differs, by its
+    // GitHub name (repoName), which takes the directory name's steps below.
+    // Mirrors lib/snapshot.
+    const hidden = (
+      db
+        .prepare("SELECT slug, name, repoName FROM repos WHERE visibility != 'public' OR isFork = 1")
+        .all() as { slug: string; name: string; repoName: string | null }[]
+    ).flatMap((h) =>
+      h.repoName && h.repoName.toLowerCase() !== h.name.toLowerCase()
+        ? [
+            { slug: h.slug, name: h.name },
+            { slug: h.slug, name: h.repoName },
+          ]
+        : [{ slug: h.slug, name: h.name }]
+    );
     db.close();
     // Every identifier this snapshot publishes on purpose. Compared against the
     // WHOLE token a hidden name is found inside, below.
@@ -84,6 +126,10 @@ function main() {
       // compound/namespaced or long names ("aim-roadmap") are the real signal.
       const distinctive = h.name.length >= 5 && (h.name.length >= 12 || /[-_]/.test(h.name));
       if (!distinctive) continue;
+      if (!readable(h.name)) {
+        unmatchable(`repository "${h.slug}"`, h.name);
+        continue;
+      }
       const leaked = hiddenNameLeak(h.name, json, publicIdentifiers);
       if (leaked !== null)
         violations.push(
@@ -250,10 +296,22 @@ function main() {
         // one, and the name is still refused. So is the name of a row whose clone
         // sits in a directory named otherwise than its repoName, as after a
         // rename on GitHub: a published card that carries the directory name
-        // need not carry that repoName, and neither the redaction in lib/snapshot
-        // nor the text checks here look for a bare repoName, so skipping the name
-        // would let free text name the listed repository by its GitHub name.
+        // need not carry that repoName.
+        //
+        // The list holds every name a repository goes by, so such a row's
+        // GitHub name (repoName, when it differs from the directory name in
+        // lower case) is looked for as well, as lib/snapshot redacts it. It is
+        // looked for bare, or, for a row GitHub answered for whose repoName a
+        // published card carries as its name or repoName, written
+        // owner/repoName, for the reason the directory name is: that bare name
+        // is in the artifact as the published repository's own.
         const publishedNames = new Set(snapshot.repos.map((r) => r.name.toLowerCase()));
+        const publishedNamesAndRepoNames = new Set(
+          snapshot.repos
+            .flatMap((p) => [p.name, p.repoName])
+            .filter((s): s is string => !!s)
+            .map((s) => s.toLowerCase())
+        );
         // Whether GitHub answered for a listed row during the scan (visibility
         // public or private), so that its owner and repoName are GitHub's and
         // not its remote's (applyEnrichment in lib/scanners/repos.ts).
@@ -262,12 +320,21 @@ function main() {
           r.owner !== null &&
           r.repoName !== null &&
           (r.visibility === "public" || r.visibility === "private");
-        const listedTokens = (r: ListedRow): string[] =>
-          answered(r) &&
-          r.repoName.toLowerCase() === r.name.toLowerCase() &&
-          publishedNames.has(r.name.toLowerCase())
-            ? [r.slug, `${r.owner}/${r.repoName}`]
-            : [r.slug, r.name];
+        const listedTokens = (r: ListedRow): string[] => {
+          const tokens =
+            answered(r) &&
+            r.repoName.toLowerCase() === r.name.toLowerCase() &&
+            publishedNames.has(r.name.toLowerCase())
+              ? [r.slug, `${r.owner}/${r.repoName}`]
+              : [r.slug, r.name];
+          if (r.repoName && r.repoName.toLowerCase() !== r.name.toLowerCase())
+            tokens.push(
+              answered(r) && publishedNamesAndRepoNames.has(r.repoName.toLowerCase())
+                ? `${r.owner}/${r.repoName}`
+                : r.repoName
+            );
+          return tokens;
+        };
         // A word match also finds a listed identifier inside a longer token,
         // since `\b` treats `-` as a boundary: vault inside vault-docs. Such a
         // token is not counted when it is the name, slug or repoName of a
@@ -297,6 +364,10 @@ function main() {
           const cleared = clearedFor(r);
           for (const token of listedTokens(r)) {
             if (!token) continue;
+            if (!readable(token)) {
+              unmatchable(`repository "${r.slug}"`, token);
+              continue;
+            }
             if (listedIdentifierLeak(token, json, cleared) !== null)
               violations.push(`sensitive repo identifier "${token}" present in snapshot text`);
           }
@@ -337,9 +408,9 @@ function main() {
           for (const listedRow of sensitiveRepoRows) {
             if (answered(listedRow)) continue;
             for (const token of listedTokens(listedRow)) {
-              if (!token) continue;
-              const esc = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              const word = new RegExp(`\\b${esc}\\b`, "i");
+              // An unreadable name is refused once, by the text check above.
+              if (!token || !readable(token)) continue;
+              const word = new RegExp(namePattern(token, false), "i");
               if (word.test(row.slug) || word.test(row.name))
                 violations.push(
                   `sensitive repo identifier "${token}" names "${row.slug}", a clone of the published repository "${published}"`
