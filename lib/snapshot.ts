@@ -99,6 +99,39 @@ function unescapeJsonText(text: string): string {
 }
 
 /**
+ * The one place a withheld name (a repository's directory name or GitHub name,
+ * an identifier of a listed repository, a token of a sensitive card, the
+ * system user name) becomes a regular expression source. Every name on the
+ * never-publish list is matched as a whole token whatever its first and last
+ * character, and the generator's redaction and the gate's checks read names by
+ * this one rule.
+ *
+ * The name is escaped. With `glued` false, a word boundary (`\b`) is put at an
+ * end only when the name's character there is a letter, digit or `_` (a
+ * character `\b` reads as a word character). At any other end, such as the `.`
+ * of `.ops-notes` or the `-` of `ops-notes-`, none is put: `\b` before a `.`
+ * that follows a space, or after a `-` that precedes one, never holds, so the
+ * name was never found where it stands alone. With `glued` true no boundary is
+ * put at either end, and the name is found glued to a word as well.
+ *
+ * A name with no letter or digit, such as `--`, cannot be matched safely: as a
+ * pattern it is found inside every run of dashes or dots. It throws, and the
+ * caller stops the build. Callers never pass an empty value, which is not a
+ * name and is skipped where it is read.
+ *
+ * Pure (no I/O).
+ */
+export function namePattern(name: string, glued: boolean): string {
+  if (!/[\p{L}\p{N}]/u.test(name))
+    throw new Error(`the name "${name}" cannot be matched as a whole token: it holds no letter or digit`);
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (glued) return esc;
+  const start = /^\w/.test(name) ? "\\b" : "";
+  const end = /\w$/.test(name) ? "\\b" : "";
+  return start + esc + end;
+}
+
+/**
  * Whether a hidden (private or fork) repo name actually leaks into published
  * text, and if so as what. Returns the offending token, or null when the name
  * is absent or appears only inside identifiers that are themselves published.
@@ -117,6 +150,9 @@ function unescapeJsonText(text: string): string {
  * unpublished compound like `crypto-census-secrets` still leaks, and only an
  * exact match against something this snapshot publishes on purpose clears it.
  *
+ * The name is read by the shared rule (namePattern with glued true), so it is
+ * found glued to a word as well.
+ *
  * Pure (no I/O) so the boundary can be tested in both directions — that a real
  * mention is caught matters as much as that a public name is not.
  */
@@ -125,9 +161,9 @@ export function hiddenNameLeak(
   text: string,
   publicIdentifiers: Set<string>
 ): string | null {
-  const esc = hiddenName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const name = namePattern(hiddenName, true);
   const tokens =
-    unescapeJsonText(text).match(new RegExp(`(?<![\\w-])[\\w-]*${esc}[\\w-]*(?![\\w-])`, "gi")) ?? [];
+    unescapeJsonText(text).match(new RegExp(`(?<![\\w-])[\\w-]*${name}[\\w-]*(?![\\w-])`, "gi")) ?? [];
   return tokens.find((t) => !publicIdentifiers.has(t.toLowerCase())) ?? null;
 }
 
@@ -136,8 +172,10 @@ export function hiddenNameLeak(
  * its directory name, or `owner/repoName`) occurs in published text, and if so
  * in what token. Returns that token, or null.
  *
- * The identifier is looked for as a word (`\b`, in any letter case), and `\b`
- * treats `-` as a boundary, so `vault` is found inside `vault-docs`. Each
+ * The identifier is looked for as a word, in any letter case, by the shared
+ * rule (namePattern with glued false): `\b` at each end that is a letter,
+ * digit or `_`, none at an end such as the `.` of `.ops-notes`. `\b` treats
+ * `-` as a boundary, so `vault` is found inside `vault-docs`. Each
  * occurrence is therefore read as the whole token around it, the run of
  * letters, digits, `_` and `-` that hiddenNameLeak uses as its unit, and is
  * not counted when that token, in lower case, is in `cleared`. A token outside
@@ -159,9 +197,9 @@ export function listedIdentifierLeak(
   text: string,
   cleared: Set<string>
 ): string | null {
-  const esc = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const name = namePattern(identifier, false);
   const tokens =
-    unescapeJsonText(text).match(new RegExp(`(?<![\\w-])[\\w-]*\\b${esc}\\b[\\w-]*(?![\\w-])`, "gi")) ?? [];
+    unescapeJsonText(text).match(new RegExp(`(?<![\\w-])[\\w-]*${name}[\\w-]*(?![\\w-])`, "gi")) ?? [];
   return tokens.find((t) => !cleared.has(t.toLowerCase())) ?? null;
 }
 
@@ -203,13 +241,16 @@ export function sensitiveRepoClones(
  * or carries a separator (`-_./`), e.g. `prod-db-pw`, an internal hostname, a
  * key name. Short common words ("auth", "prod") are skipped so the public demo
  * isn't redacted to noise; the same heuristic governs repo-name redaction.
- * Exported so the snapshot gate re-derives the identical set independently.
+ * A token with no letter or digit, such as `-----`, is not one: it names
+ * nothing, and namePattern cannot read it, so a card's text never stops the
+ * build. Exported so the snapshot gate re-derives the identical set
+ * independently.
  */
 export function distinctiveTokens(text: string | null | undefined): string[] {
   if (!text) return [];
   const out: string[] = [];
   for (const tok of text.split(/[^\w.\-/]+/)) {
-    if (!tok) continue;
+    if (!tok || !/[A-Za-z0-9]/.test(tok)) continue;
     if (tok.length >= 5 && (tok.length >= 12 || /[-_./]/.test(tok))) out.push(tok);
   }
   return out;
@@ -435,9 +476,15 @@ export function generatePublicSnapshot(): PublicSnapshot {
     // sensitive identifier survives into the output.
     const sensitiveSlugs = new Set(config.sensitiveRepos);
     const rows = db.prepare("SELECT * FROM repos").all() as Repo[];
+    // Every name a listed repository goes by: its directory name and its
+    // GitHub name (repoName), each with the slug of its row. A null or empty
+    // repoName is not a name and adds nothing (filtered below).
     const sensitiveRepoNames = rows
       .filter((r) => sensitiveSlugs.has(r.slug))
-      .map((r) => r.name);
+      .flatMap((r) => [
+        { slug: r.slug, name: r.name },
+        { slug: r.slug, name: r.repoName ?? "" },
+      ]);
     // The GitHub repository a row is a clone of: owner and repoName in lower
     // case, or null when either is unknown.
     const repoKey = (r: Repo): string | null =>
@@ -541,9 +588,21 @@ export function generatePublicSnapshot(): PublicSnapshot {
     // messages occasionally reference private repos by name (e.g. "import from
     // aim-roadmap"); Atlas must not surface those names even though git history
     // already does. Generic short names are skipped (they collide with English).
-    const hidden = db
-      .prepare("SELECT name FROM repos WHERE visibility != 'public' OR isFork = 1")
-      .all() as { name: string }[];
+    // Each hidden row goes by its directory name and, when it differs, by its
+    // GitHub name (repoName): a clone in a directory named otherwise is still
+    // named on GitHub, and in commit messages, by its repoName.
+    const hidden = (
+      db
+        .prepare("SELECT slug, name, repoName FROM repos WHERE visibility != 'public' OR isFork = 1")
+        .all() as { slug: string; name: string; repoName: string | null }[]
+    ).flatMap((h) =>
+      h.repoName && h.repoName.toLowerCase() !== h.name.toLowerCase()
+        ? [
+            { slug: h.slug, name: h.name },
+            { slug: h.slug, name: h.repoName },
+          ]
+        : [{ slug: h.slug, name: h.name }]
+    );
     const publicNameSet = new Set(publicRepos.map((r) => r.name));
     // Distinctive tokens from SENSITIVE cards' own text. A sensitive card never
     // ships, but its claim could be quoted verbatim inside a publishable card
@@ -568,23 +627,37 @@ export function generatePublicSnapshot(): PublicSnapshot {
     ]);
     // Redact hidden (private/fork) repo names AND sensitive repo names. A
     // sensitive repo may be GitHub-public, so it won't appear in `hidden`; add
-    // its name explicitly so any cross-reference in another repo's text is
-    // scrubbed. Sensitive names are redacted regardless of the distinctiveness
-    // heuristic — they are an explicit never-publish.
-    const hiddenRedactNames = new Set(
-      hidden
-        .map((h) => h.name)
-        .filter(
-          (n) =>
-            !publicNameSet.has(n) &&
-            n.length >= 5 &&
-            (n.length >= 12 || /[-_]/.test(n))
-        )
+    // its names (directory name and repoName) explicitly so any cross-reference
+    // in another repo's text is scrubbed. Sensitive names are redacted
+    // regardless of the distinctiveness heuristic — they are an explicit
+    // never-publish. A hidden repoName takes a directory name's steps: left out
+    // when it is a published directory name, then the length rule.
+    const hiddenRedactRows = hidden.filter(
+      ({ name: n }) =>
+        !publicNameSet.has(n) &&
+        n.length >= 5 &&
+        (n.length >= 12 || /[-_]/.test(n))
     );
+    const hiddenRedactNames = new Set(hiddenRedactRows.map((h) => h.name));
+    const sensitiveRedactRows = sensitiveRepoNames.filter(
+      ({ name: n }) => n && !publicNameSet.has(n)
+    );
+    // A repository's name that the shared rule cannot read (one with no letter
+    // or digit, such as `--`) stops the build: it cannot be redacted without
+    // matching every run of dashes or dots, nor checked by the gate.
+    for (const { slug: s, name: n } of [...hiddenRedactRows, ...sensitiveRedactRows]) {
+      try {
+        namePattern(n, false);
+      } catch {
+        throw new Error(
+          `repository "${s}": the name "${n}" cannot be matched as a whole token (it holds no letter or digit)`
+        );
+      }
+    }
     const redactNames = Array.from(
       new Set([
         ...hiddenRedactNames,
-        ...sensitiveRepoNames.filter((n) => n && !publicNameSet.has(n)),
+        ...sensitiveRedactRows.map((r) => r.name),
         ...sensitiveCardTokens.filter((t) => !publicNameSet.has(t)),
       ])
     );
@@ -599,10 +672,12 @@ export function generatePublicSnapshot(): PublicSnapshot {
     // as in xcrypto-census01.db.internal, it is not found as a word, and the
     // hidden name in it, crypto-census, stands for its first token only, so
     // such a name is matched with no word boundary as well.
+    // Every name becomes a pattern by the shared rule (namePattern), which puts
+    // a word boundary only at an end that is a letter, digit or `_`, so a name
+    // that begins with `.` or ends with `-` is still found where it stands.
     const redactRes = redactNames.map((n) => {
-      const esc = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const glued = hiddenRedactNames.has(n) || /[^\w-]/.test(n);
-      return new RegExp(glued ? esc : `\\b${esc}\\b`, "gi");
+      return new RegExp(namePattern(n, glued), "gi");
     });
     // `\b` treats `-` as a boundary, so a name is also found inside a longer
     // token: vault inside vault-docs or vault-docs-v2. Each match therefore
