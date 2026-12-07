@@ -305,7 +305,7 @@ export interface OwnerSnapshot {
   todos: Todo[];
   /**
    * Decision-log cards from `<todoDir>/decisions/` (Autonomy Doctrine
-   * Amendment 1): auto-adopted recommendations and queued-for-Abdel actions.
+   * Amendment 1): auto-adopted recommendations and actions queued for a person.
    * Owner-only — the same boundary as todos; the public snapshot's verifier
    * asserts this section's absence.
    */
