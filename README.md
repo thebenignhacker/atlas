@@ -5,66 +5,41 @@
 
 [Website](https://atlas-opena2a.vercel.app)
 
-A local-first command center for developers who build many projects with LLM coding tools.
+A portfolio site built from one published snapshot file, with command-line tools that scan
+local repositories and keep a context store.
 
 If you run Claude Code, Cursor, Copilot, or any agent across dozens of repos, you lose
-the mental map every time you start a fresh session. Atlas rebuilds it: one screen for
-every project, every scattered todo, what moved, what is going stale, and what to do
-next. Your data never leaves your machine.
+the mental map every time you start a fresh session. Atlas rebuilds it in two parts.
+Command-line tools scan your repositories and todo files into a SQLite database on your
+machine and keep a store of verified facts about each project. A site shows the published
+part of that data from one file, `public-snapshot.json`: every published repository as a
+card, what moved, and what is going stale.
 
 ```bash
 git clone https://github.com/thebenignhacker/atlas.git
 cd atlas
 npm install
-cp atlas.config.example.json atlas.config.json   # point it at your project roots
-npm run setup-db && npm run scan                  # scan your repos + todos
 npm run dev                                        # open http://localhost:3000
 ```
 
-That is the whole setup. The dashboard reads a local SQLite snapshot, so it loads
-instantly and works offline.
+That is the whole setup for the site. Every page reads the committed
+`public-snapshot.json`, so it needs no database.
+
+To build that file from your own repositories:
+
+```bash
+cp atlas.config.example.json atlas.config.json   # point it at your project roots
+npm run setup-db && npm run scan                  # scan your repos + todos into the local database
+npm run snapshot                                  # check, then write public-snapshot.json
+```
 
 ## What you get
 
-- **Portfolio map** — every repo as a card: language, public/private/fork, last-commit
-  recency (color-coded), open PRs and todos, and actionable flags (uncommitted work,
-  unpushed commits, behind upstream). Search, filter, and sort across all of them.
-- **Todo command center** — every scattered todo markdown file, parsed and unified.
-  Filter by priority (P0-P3), status, repo, or staleness. One click opens the source
-  file in VS Code.
-- **Roadmap board** — one card per unit file in `<todoDir>/roadmap/*.md` (fields: Area,
-  Kind, Status, Priority, Order, Depends, Repos, Links, Owner, Execution, Effort), grouped
-  by status and filterable by owner. In local mode
-  the board writes back: changing a status or adding a comment edits the unit file in place.
-- **Decision log** (owner view) — one card per file in `<todoDir>/decisions/*.md`, with
-  queued actions and unresolved conflicts first. Files the strict parser refuses are
-  listed as "not ingested" with the reason, so a missing card is visible, never silent.
-  A deployed owner view reads the cards from the todo repository's GitHub API at request
-  time when `ATLAS_FORGE_REPO` and a read-only `ATLAS_FORGE_TOKEN` are set (one listing
-  call, then only the cards whose content changed since the snapshot; cached for a
-  minute), so a card pushed to the forge shows within a minute with no deploy. When the
-  forge cannot be read the page serves the bundled snapshot and says so.
-- **Tokens** (owner view) — what the coding sessions cost, mined from the same transcripts
-  as the usage view: tokens per session and per repo (input, cache write, cache read,
-  output, summed once per request), the context each turn re-bills (prefix max and
-  median per session), a cache-hit ratio, and which tool results carry the most context,
-  by tool and by file. Token counts are measured; the dollar figure is an estimate at flat
-  list rates and says so; carry is an estimate and says so.
-- **Session board** (owner view) — who holds which repo and paths across `.claude-sessions/`
-  directories, parsed with the claim guard's own parser (`scripts/session-board.py`,
-  which needs `python3` and the guard script at `~/.claude/hooks/shared-repo-claim-guard.py`;
-  without them the scan records the board as unavailable and continues).
-- **Strategy** (owner view) — checkbox lines tagged `#strategy` from the markdown files in
-  `strategyDocs`, kept apart from coding todos and never written to the public snapshot.
-- **Sessions** (owner view) — the coding sessions that registered or set context cards
-  (`atlas-context session ...`), so a fact can be traced back to the session that
-  established it.
-- **Settings** (owner view) — the AI layer's state, what would be sent to a provider and
-  for which repos, and the corrections Atlas has recorded.
+- **Portfolio map** — every published repo as a card: language, last-commit recency
+  (color-coded), stars and open PRs. Search, filter, and sort across all of them. Each
+  card opens a page for its repo.
 - **Activity feed** — a cross-repo commit timeline and contribution heatmap, so you can
   see where your energy actually went.
-- **AI digest** (optional) — a grounded briefing on what moved, what is stalling, and a
-  short suggested-focus list. Built on measured facts, never invented.
 - **Context Store** — verified facts about each project that flag themselves when they
   go stale, so you stop re-deriving "what's the status of X" every session. See below.
 - **Usage** — which Claude Code features your work actually leans on, mined from your
@@ -105,20 +80,23 @@ atlas-context get --project nanomind
 
 The dashboard's **Context** view turns this into a panel: the hero number is **stale
 facts caught before they misled a session** (counted from an event log — measured, not
-estimated), alongside a freshness-coverage gauge and a conservative tokens-saved
-estimate (labeled as an estimate, always). Cards default to private and live in the
-gitignored database; only cards you explicitly mark public reach the public demo, with
-their source paths and commands stripped. Full guide: [docs/CONTEXT_STORE.md](docs/CONTEXT_STORE.md).
+estimated), alongside a freshness-coverage gauge. `atlas-context metrics` also prints a
+conservative tokens-saved estimate (labeled as an estimate, always). Cards default to
+private and live in the gitignored database; only cards you explicitly mark public reach
+the public demo, with their source paths and commands stripped. Full guide: [docs/CONTEXT_STORE.md](docs/CONTEXT_STORE.md).
 
 ## How it works
 
 ```
-your filesystem + local git + GitHub API + (optional) an LLM
+your filesystem + local git + GitHub API
         |   npm run scan
         v
-   SQLite (data/atlas.db)        <- single source of truth, stays on your machine
+   SQLite (data/atlas.db)        <- stays on your machine, git-ignored
+        |   npm run snapshot
         v
-   Next.js dashboard             <- reads the snapshot, renders instantly
+   public-snapshot.json          <- the published file, written only when its check passes
+        v
+   Next.js site                  <- every page reads this file
 ```
 
 `npm run scan` walks the roots in `atlas.config.json`, reads local git (last commit,
@@ -140,7 +118,7 @@ Edit `atlas.config.json` (copied from the example):
 | `scanDepth` | How many levels deep to look for a `.git` folder |
 | `todoDirs` | Directories holding your todo markdown files |
 | `todoSkipDirs` | Directory names skipped while walking `todoDirs`, matched exactly at any depth, for folders that hold records rather than todos; empty skips nothing |
-| `strategyDocs` | Markdown files whose `#strategy` checkbox lines feed the Strategy page (owner view) |
+| `strategyDocs` | Markdown files whose `#strategy` checkbox lines `npm run snapshot:owner` reads into the owner snapshot |
 | `github.user` / `github.orgs` | Your GitHub identity, used for enrichment |
 | `exclude` | Directory names, or name prefixes such as `archive-`, skipped while walking `scanRoots` |
 | `publicOwners` | GitHub owners allowed in the public snapshot, compared without regard to letter case; empty means every public repo |
@@ -153,22 +131,19 @@ Edit `atlas.config.json` (copied from the example):
 
 ## The AI layer is optional and private by design
 
-Atlas is fully usable with no API key. When you enable AI:
+Atlas is fully usable with no API key. The modules under `lib/ai/` hold the AI layer. No
+page and no npm script of this repository calls a provider. The layer's rules:
 
 - **Pluggable** — Anthropic (default), OpenAI, or a local Ollama model.
 - **Private by default** — only public (or explicitly opted-in) repos ever have content
-  sent to a provider. Private repos are excluded unless you opt in. The Settings page
-  shows exactly what gets sent.
+  sent to a provider. Private repos are excluded unless you opt in.
 - **Cheap** — results are cached by content hash, so re-scanning never re-spends tokens
   unless the underlying content changed.
 - **Grounded** — AI output is built from measured facts, clearly marked as generated,
   and never mixed with your real git data.
-- **Self-learning** — when you correct something the AI got wrong, Atlas records the
-  correction and feeds it back into future prompts, so it stops repeating the mistake.
-  This is a local feedback loop, not model training. See it in Settings.
 
-To enable: set `ai.enabled` to `true` and provide a key
-(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) in your environment or a `.env` file
+`ai.enabled` and a key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), from your environment or a
+`.env` file, are read by `lib/ai/provider.ts` and by `npm run snapshot:owner`
 (`.env.example` lists every variable Atlas reads, names only; copy it to `.env`).
 
 ## Scripts
@@ -179,24 +154,28 @@ To enable: set `ai.enabled` to `true` and provide a key
 | `npm run scan` | Scan your repos, todos, and session board into the database |
 | `npm run scan:usage` | Mine Claude Code feature usage from local session transcripts |
 | `npm run snapshot` | Generate the sanitized public snapshot (for a public demo) |
-| `npm run snapshot:owner` | Generate the full owner snapshot (for a private remote view) |
-| `npm run hash-password` | Hash the owner password for `OWNER_PASSWORD_HASH` (reads stdin) |
+| `npm run snapshot:owner` | Generate the full owner snapshot, `owner-snapshot.json` (git-ignored; no page reads it) |
 | `npm run context -- <cmd>` | The `atlas-context` CLI without `npm link` (see Context Store) |
 | `npm run ingest:decision <card.md>` | Ingest one decision card incrementally, for a file-write hook to call; `npm run scan` reconciles anything it missed |
-| `npm run dev` | Start the dashboard (full local view) |
+| `npm run dev` | Start the site in development (the pages show `public-snapshot.json`) |
 | `npm run build` / `npm start` | Production build and serve, in public mode unless `ATLAS_MODE` selects another (see Deployment modes) |
 | `npm test` / `npm run lint` / `npm run typecheck` | The checks CI runs, with `npm run build`, on every pull request and every push to `main` |
 
-**Roadmap census** counts every unit Atlas tracks, by status, across all `todoDirs`:
+`npx tsx scripts/check-pages.ts <origin> --markers <file> --control <text>` reads the pages a
+site serves and counts, on each, the hits of every marker and of a control value; the head
+comment of `scripts/check-pages.ts` lists the options and the exit codes.
+
+**Roadmap census** counts every unit Atlas tracks (one file per unit in
+`<todoDir>/roadmap/*.md`), by status, across all `todoDirs`:
 
 ```
 python3 scripts/roadmap-census.py --md --list in-progress
 ```
 
-Statuses are the seven the board uses (todo, blocked, ready, in-progress, in-review, done,
-retired). The census reads the `**Status:**` line and normalizes it with ports of the
-board's field and status rules, and a parity test runs both over shared fixtures. A unit
-with no readable `**Status:**` field is `todo` (seeded, unvetted) and its spelling is
+Statuses are the seven of `lib/roadmap-shared.ts` (todo, blocked, ready, in-progress,
+in-review, done, retired). The census reads the `**Status:**` line and normalizes it with
+ports of the field and status rules in `lib/roadmap.ts`, and a parity test runs both over
+shared fixtures. A unit with no readable `**Status:**` field is `todo` (seeded, unvetted) and its spelling is
 reported. Each configured todoDir has its own row. `--json` prints one line per unit for
 tooling; `--config PATH` reads another config.
 
@@ -213,87 +192,41 @@ is left out of the totals.
 Atlas runs in two modes from one codebase, selected by `ATLAS_MODE`. An unset or
 unrecognised value selects public, the least privileged mode. `npm run dev` sets
 `ATLAS_MODE=local`. `npm start` does not set it, so a production build serves the public
-view unless you set `ATLAS_MODE` yourself.
+view. Every page reads `public-snapshot.json` in both modes, through
+`lib/public-artefact.ts`.
 
-- **Local (`ATLAS_MODE=local`):** reads the full SQLite database. You see everything. No
-  login, because it is your machine.
+- **Local (`ATLAS_MODE=local`):** the value `npm run dev` sets. The pages read the same
+  file as in public mode; only the command-line tools open the SQLite database.
 - **Public (default, `ATLAS_MODE=public`):** reads only `public-snapshot.json` and serves
-  a sanitized, read-only view. Private repos, forks, local file paths, todos, and settings
-  are never present. The full database is never deployed, so it cannot leak.
+  a sanitized, read-only view. Private repos, forks, local file paths, and todos are never
+  present.
 
 ### Public demo
 
 1. Choose which owners are public in `atlas.config.json` via `publicOwners`
    (empty means all public repos; list specific orgs/users to scope it).
-2. Run `npm run snapshot`. It writes `public-snapshot.json` and aborts if any private
-   data (your username, local paths, private or fork repo names) is detected.
-3. Deploy with the environment variable `ATLAS_MODE=public` (for example on Vercel).
-   The committed `public-snapshot.json` is the data source; no database is needed.
+2. Run `npm run snapshot`. It first proves its check on two synthetic stores, then writes
+   `public-snapshot.json`, and aborts if any private data (your username, local paths,
+   private or fork repo names) is detected.
+3. Commit the result. The committed `public-snapshot.json` is the data source; no database
+   is needed.
 
-Re-run `npm run snapshot` and redeploy whenever you want to refresh the public view.
+Re-run `npm run snapshot` whenever you want to refresh the public view.
 When the committed snapshot is more than 30 days old, the Portfolio, Activity, Context and
 Usage pages label themselves a frozen sample and state the date the data was collected;
-re-run `npm run snapshot`, commit the result and redeploy to clear it.
-In public mode, as in local mode, there is no sign-in and `/login` answers 404; the
-sign-in page exists only in unified and owner mode.
+re-run `npm run snapshot` and commit the result to clear it.
 
 The interface has a light theme only, in every mode: `app/globals.css` sets
 `color-scheme: light` and defines no dark palette, so a browser or system set to dark
 shows the same light pages.
 
-### Private view — log in on the public site (unified mode)
-
-The recommended setup: ONE deployment that shows the public showcase to visitors and your
-full private data — including private repos — once you log in. Access is a single password;
-no OAuth, no second project.
-
-1. Generate the credentials (locally — the plaintext password never leaves your machine):
-   - `AUTH_SECRET` for signing sessions: `openssl rand -base64 32`
-   - `OWNER_PASSWORD_HASH`: `echo -n 'your-strong-password' | npm run hash-password`
-     (prints `OWNER_PASSWORD_HASH=scrypt:…`; use 16+ chars — the scrypt hash is the only
-     brute-force barrier).
-2. On the deployment, set these environment variables (never commit them):
-   - `ATLAS_MODE=unified`
-   - `AUTH_SECRET` (from step 1)
-   - `OWNER_PASSWORD_HASH` (from step 1)
-   - `ATLAS_TRUSTED_PROXY_HEADER=x-forwarded-for` on Vercel, so failed sign-ins are
-     counted per visitor address (see Security below)
-3. Run `npm run snapshot` (public) and `npm run snapshot:owner` (full, gitignored) — both
-   are bundled; the public one is served to visitors, the owner one only after login.
-4. Deploy with both snapshots present in the working directory (for example
-   `vercel deploy --prod`). `owner-snapshot.json` ships via the CLI upload, never through
-   git, and is read server-side only — it is not an HTTP-reachable static file.
-
-Visitors see the public showcase and an "Owner login" link; logging in unlocks the full
-view (private repos, todos, sessions) on the same URL. (A standalone `ATLAS_MODE=owner`
-deployment also exists if you prefer the private view on a separate project.)
-
-Security: the password is stored only as a salted **scrypt** hash; sessions are
-HMAC-signed (`AUTH_SECRET`), `HttpOnly; Secure; SameSite=Strict` cookies that expire after
-7 days. Login attempts are rate-limited within one server instance: after five failed
-attempts from one client address within fifteen minutes of the first, that address is
-refused until the fifteen minutes end (the counter resets on a cold start, so it slows
-guessing rather than capping it globally). The client address is the TCP peer of the
-connection, not a header the client sends, unless `ATLAS_TRUSTED_PROXY_HEADER` names a
-header that a proxy in front of the server sets on every request; then it is that
-header's right-most entry. Vercel's request-headers documentation states that the
-platform overwrites `x-forwarded-for`, which is why the steps above name it. Behind a
-proxy, set it: without it, the visitors the proxy forwards are counted by the proxy's
-address, not their own. Name a header only if no request can reach the server without
-passing that proxy, or a client can pick a fresh value for every attempt. The gate
-**fails closed**: in unified mode a request without a verified session is served the
-public data, never the owner data; in a standalone `ATLAS_MODE=owner` deployment every
-route except the login surfaces requires a session, unauthenticated visitors are
-redirected to `/login`, and the server serves nothing (503) if `AUTH_SECRET` or
-`OWNER_PASSWORD_HASH` is missing. Unified and standalone owner deployments are both
-read-only (the host has no database), so re-run `npm run snapshot:owner` and redeploy
-to refresh.
-
 ## Privacy
 
-Everything stays local. The SQLite database, your config, and `.env` are git-ignored.
-Local git facts are never sent anywhere. The only outbound calls are to GitHub (for repo
-metadata) and, if you enable it, your chosen LLM provider for eligible repos only.
+The SQLite database, your config, and `.env` are git-ignored. `public-snapshot.json` is the
+file the pages read: `npm run snapshot` writes it, and only when its check finds no private
+value. `npm run scan` calls GitHub for repo metadata, `scripts/roadmap-census.py` runs
+`git fetch`, and `scripts/check-pages.ts` requests the origin it is given. No page and no
+npm script calls an LLM provider.
 
 ## License
 
