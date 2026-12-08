@@ -5,36 +5,18 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   Compass,
-  History,
   LayoutGrid,
-  ListChecks,
-  Map,
-  Scale,
-  Settings,
   ShieldCheck,
-  Sparkles,
-  Target,
-  Users,
   Zap,
-  Coins,
   LogIn,
   LogOut,
 } from "lucide-react";
 
 const NAV = [
   { href: "/", label: "Portfolio", icon: LayoutGrid, ownerOnly: false },
-  { href: "/roadmap", label: "Roadmap", icon: Map, ownerOnly: true },
-  { href: "/strategy", label: "Strategy", icon: Target, ownerOnly: true },
   { href: "/context", label: "Context", icon: ShieldCheck, ownerOnly: false },
   { href: "/usage", label: "Usage", icon: Zap, ownerOnly: false },
-  { href: "/tokens", label: "Tokens", icon: Coins, ownerOnly: true },
-  { href: "/sessions", label: "Sessions", icon: History, ownerOnly: true },
-  { href: "/session-board", label: "Session board", icon: Users, ownerOnly: true },
-  { href: "/todos", label: "Todos", icon: ListChecks, ownerOnly: true },
-  { href: "/decisions", label: "Decisions", icon: Scale, ownerOnly: true },
   { href: "/activity", label: "Activity", icon: Activity, ownerOnly: false },
-  { href: "/digest", label: "AI digest", icon: Sparkles, ownerOnly: true },
-  { href: "/settings", label: "Settings", icon: Settings, ownerOnly: true },
 ];
 
 // Below md the rail stacks each icon over its label. The label was hidden

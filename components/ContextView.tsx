@@ -1,8 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
-import { Check, Copy, FileCode2, Lock, ShieldAlert, History } from "lucide-react";
+import { Check, Copy, FileCode2, Lock, ShieldAlert } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import type { ContextCard, Freshness } from "@/lib/types";
 
@@ -182,16 +181,6 @@ function Card({ card }: { card: ContextCard }) {
         </div>
       )}
 
-      {card.originSessionId && (
-        <Link
-          href={`/sessions#${card.originSessionId}`}
-          className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-faint transition-colors hover:text-teal"
-          title="Jump to the Claude session that established this fact"
-        >
-          <History className="h-3 w-3" />
-          established by session {card.originSessionId.slice(0, 8)}
-        </Link>
-      )}
 
       {flagged && <CopyRow label="re-verify" value={reVerify} />}
     </div>

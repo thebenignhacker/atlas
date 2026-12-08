@@ -24,7 +24,7 @@ const files = walk(APP);
 const pages = files.filter((f) => /\/page\.tsx$/.test(f));
 
 test("every page is force-dynamic (owner HTML can never be statically cached)", () => {
-  assert.ok(pages.length >= 8, `expected to find pages, got ${pages.length}`);
+  assert.ok(pages.length >= 6, `expected to find pages, got ${pages.length}`);
   for (const p of pages) {
     const src = readFileSync(p, "utf8");
     assert.match(

@@ -30,21 +30,7 @@ function navHrefs(html: string): string[] {
 }
 
 const PUBLIC_ITEMS = ["/", "/context", "/usage", "/activity"];
-const ALL_ITEMS = [
-  "/",
-  "/roadmap",
-  "/strategy",
-  "/context",
-  "/usage",
-  "/tokens",
-  "/sessions",
-  "/session-board",
-  "/todos",
-  "/decisions",
-  "/activity",
-  "/digest",
-  "/settings",
-];
+const ALL_ITEMS = ["/", "/context", "/usage", "/activity"];
 
 test("owner mode, signed out: no sign-out control, no signed-in label, no owner-only items", () => {
   const html = render({ mode: "owner", authEnabled: true, signedIn: false });

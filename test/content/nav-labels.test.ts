@@ -55,18 +55,9 @@ test("every sidebar item in the owner view shows its label below md", () => {
     found.map((i) => i.name),
     [
       "Portfolio",
-      "Roadmap",
-      "Strategy",
       "Context",
       "Usage",
-      "Tokens",
-      "Sessions",
-      "Session board",
-      "Todos",
-      "Decisions",
       "Activity",
-      "AI digest",
-      "Settings",
       "Sign out",
     ]
   );

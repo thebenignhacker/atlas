@@ -138,7 +138,6 @@ export default async function RepoPage({
           ) : null
         ) : (
           <RepoSummary
-            slug={slug}
             available={avail.ok}
             eligible={eligible}
             eligibleReason={eligibilityReason(repo)}
