@@ -9,21 +9,12 @@ import {
   Lock,
   Star,
 } from "lucide-react";
-import {
-  getRepo,
-  getActivityForRepo,
-  getTodos,
-  getRepoSummary,
-  type RepoWithSignals,
-} from "@/lib/queries";
-import { atlasMode } from "@/lib/mode";
+import { getRepo, getActivityForRepo, getRepoSummary } from "@/lib/public-artefact";
+import type { RepoWithSignals } from "@/lib/types";
 import { repoMetadata } from "@/lib/repo-metadata";
-import { STALENESS, languageColor, PRIORITY } from "@/lib/display";
+import { STALENESS, languageColor } from "@/lib/display";
 import { relativeTime } from "@/lib/util/date";
-import { aiAvailability } from "@/lib/ai/provider";
-import { isRepoAIEligible, eligibilityReason } from "@/lib/ai/policy";
 import { summaryPresentation } from "@/lib/ai/summary-presentation";
-import { RepoSummary } from "@/components/RepoSummary";
 import { AiBadge } from "@/components/AiBadge";
 
 export const dynamic = "force-dynamic";
@@ -38,10 +29,9 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const mode = atlasMode();
   let repo: RepoWithSignals | null = null;
   try {
-    repo = getRepo(mode, slug);
+    repo = getRepo(slug);
   } catch {
     repo = null;
   }
@@ -54,25 +44,17 @@ export default async function RepoPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const mode = atlasMode();
   let repo;
   try {
-    repo = getRepo(mode, slug);
+    repo = getRepo(slug);
   } catch {
     notFound();
   }
   if (!repo) notFound();
 
-  // Both deployed modes show the AI summary read-only (the host can't generate).
-  const readOnly = mode !== "local";
-  // Todos are never exposed publicly, so the public view has no todos section.
-  const showTodos = mode !== "public";
-  const todos = showTodos ? getTodos(mode, { repoSlug: slug }) : [];
-  const activity = getActivityForRepo(mode, slug, 25);
+  const activity = getActivityForRepo(slug, 25);
   const stale = STALENESS[repo.signals.staleness];
-  const avail = aiAvailability(mode);
-  const eligible = !readOnly && isRepoAIEligible(repo);
-  const initialSummary = getRepoSummary(mode, slug);
+  const initialSummary = getRepoSummary(slug);
   const summary = summaryPresentation(initialSummary, repo.lastCommitAt);
   const webUrl =
     repo.owner && repo.repoName
@@ -124,27 +106,17 @@ export default async function RepoPage({
       )}
 
       <div className="mb-6">
-        {readOnly ? (
-          summary.show ? (
-            <section className="rounded-[var(--radius-card)] border border-purple/20 bg-surface-1 p-4">
-              <div className="mb-2">
-                <AiBadge label={summary.badge} />
-              </div>
-              <p className="text-sm leading-relaxed text-muted">{summary.text}</p>
-              {summary.staleFlag && (
-                <p className="mt-2 text-xs text-faint">{summary.staleFlag}</p>
-              )}
-            </section>
-          ) : null
-        ) : (
-          <RepoSummary
-            available={avail.ok}
-            eligible={eligible}
-            eligibleReason={eligibilityReason(repo)}
-            initial={initialSummary}
-            lastCommitAt={repo.lastCommitAt}
-          />
-        )}
+        {summary.show ? (
+          <section className="rounded-[var(--radius-card)] border border-purple/20 bg-surface-1 p-4">
+            <div className="mb-2">
+              <AiBadge label={summary.badge} />
+            </div>
+            <p className="text-sm leading-relaxed text-muted">{summary.text}</p>
+            {summary.staleFlag && (
+              <p className="mt-2 text-xs text-faint">{summary.staleFlag}</p>
+            )}
+          </section>
+        ) : null}
       </div>
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -201,43 +173,7 @@ export default async function RepoPage({
       )}
 
       {/* min-w-0 lets each grid item shrink to its column, so long titles truncate. */}
-      <div className={showTodos ? "grid gap-6 lg:grid-cols-2" : "grid gap-6"}>
-        {showTodos && (
-          <section className="min-w-0">
-            <h2 className="mb-3 text-sm font-semibold text-text">
-              Linked todos{" "}
-              <span className="font-normal text-faint">({todos.length})</span>
-            </h2>
-            <div className="space-y-2">
-              {todos.length === 0 && (
-                <p className="text-sm text-faint">No todos linked to this repo.</p>
-              )}
-              {todos.slice(0, 12).map((t) => (
-                <div
-                  key={t.id}
-                  className="flex min-w-0 items-start gap-2 rounded-lg border border-line bg-surface-1 px-3 py-2"
-                >
-                  {t.priority && (
-                    <span
-                      className={`mt-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ${PRIORITY[t.priority].bg} ${PRIORITY[t.priority].text}`}
-                    >
-                      {t.priority}
-                    </span>
-                  )}
-                  <div className="min-w-0">
-                    <div className="truncate text-sm text-text" title={t.title}>
-                      {t.title}
-                    </div>
-                    <div className="text-[11px] text-faint">
-                      {t.status} · {t.createdAt}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
+      <div className="grid gap-6">
         <section className="min-w-0">
           <h2 className="mb-3 text-sm font-semibold text-text">Recent commits</h2>
           <div className="space-y-2">

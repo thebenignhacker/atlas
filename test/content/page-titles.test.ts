@@ -104,5 +104,5 @@ test("a repository page is titled by the repository it shows", () => {
   const file = join(APP, "repo", "[slug]", "page.tsx");
   assert.deepEqual(readTitle(file), { dynamic: true });
   // The title comes from the same lookup the page renders.
-  assert.match(readFileSync(file, "utf8"), /export async function generateMetadata[\s\S]*?getRepo\(mode, slug\)/);
+  assert.match(readFileSync(file, "utf8"), /export async function generateMetadata[\s\S]*?getRepo\(slug\)/);
 });

@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono, Fraunces } from "next/font/google";
 import "./globals.css";
 import { Sidebar } from "@/components/Sidebar";
-import { atlasMode } from "@/lib/mode";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
@@ -30,16 +29,14 @@ export const metadata: Metadata = {
 // Every route below this layout renders per request. The pages declare this
 // themselves, and test/auth/dynamic-pages.test.ts holds them to it; this
 // declaration reaches the /_not-found route, which Next composes from
-// not-found.tsx and this layout with no page.tsx of its own. Without it, that
-// route was prerendered at build time with the sidebar of the build's mode
-// baked in, so in a unified deployment a signed-in owner who opened an unknown
-// URL saw the public navigation and the signed-out footer.
+// not-found.tsx and this layout with no page.tsx of its own. Every page reads
+// the published file, public-snapshot.json, through lib/public-artefact.ts,
+// whatever ATLAS_MODE holds, so the sidebar is the public one on every route.
 export const dynamic = "force-dynamic";
 
 export default async function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
-  const mode = atlasMode();
   return (
     <html
       lang="en"
@@ -47,7 +44,7 @@ export default async function RootLayout({
     >
       <body className="min-h-full">
         <div className="flex min-h-screen">
-          <Sidebar mode={mode} />
+          <Sidebar mode="public" />
           <main className="flex-1 min-w-0 pl-16 md:pl-60">{children}</main>
         </div>
       </body>

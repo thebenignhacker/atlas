@@ -47,6 +47,23 @@ export interface RepoSignals {
   attention: string[];
 }
 
+export interface RepoWithSignals extends Repo {
+  signals: RepoSignals;
+  openTodos: number;
+}
+
+export interface AtlasStats {
+  lastScanAt: string | null;
+  repoCount: number;
+  todoCount: number;
+  activityCount: number;
+  publicCount: number;
+  privateCount: number;
+  forkCount: number;
+  needsAttention: number;
+  openP0: number;
+}
+
 export interface Todo {
   id: string;
   path: string;

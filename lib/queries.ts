@@ -21,35 +21,23 @@ import { loadConfig } from "@/lib/config";
 import { ACTIVITY_NEWEST_FIRST, newestFirst } from "@/lib/util/date";
 import type {
   ActivityEvent,
+  AtlasStats,
   ContextCard,
   ContextMetrics,
   Decision,
   DecisionSkip,
   Repo,
-  RepoSignals,
+  RepoWithSignals,
   Session,
   Todo,
 } from "@/lib/types";
 
-export interface RepoWithSignals extends Repo {
-  signals: RepoSignals;
-  openTodos: number;
-}
+export type { RepoWithSignals };
 
 // Re-exported for the few non-page importers that still check the env mode.
 export { isPublicMode };
 
-export interface AtlasStats {
-  lastScanAt: string | null;
-  repoCount: number;
-  todoCount: number;
-  activityCount: number;
-  publicCount: number;
-  privateCount: number;
-  forkCount: number;
-  needsAttention: number;
-  openP0: number;
-}
+export type { AtlasStats };
 
 /**
  * Every query takes an explicit mode (from atlasMode()) as its FIRST argument.

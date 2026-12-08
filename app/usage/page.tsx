@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
-import { getArtifactBuiltAt, getFreshness, getUsage } from "@/lib/queries";
+import { getArtifactBuiltAt, getFreshness, getUsage } from "@/lib/public-artefact";
 import { PageHeader, StatStrip } from "@/components/PageHeader";
 import { UsageCharts } from "@/components/UsageCharts";
 import { Sparkline } from "@/components/Sparkline";
 import { EmptyState } from "@/components/EmptyState";
 import { ShowMoreList } from "@/components/ShowMore";
-import { atlasMode } from "@/lib/mode";
 import { CATEGORY_META } from "@/lib/usage/catalog-meta";
 import type { FeatureUsage, Routine, RoutineKind } from "@/lib/usage/types";
 import { relativeTime } from "@/lib/util/date";
@@ -122,14 +121,13 @@ function FeatureCard({ f }: { f: FeatureUsage }) {
 }
 
 export default async function UsagePage() {
-  const mode = atlasMode();
   let usage;
   let freshness = null;
   let builtAt: string | null = null;
   try {
-    usage = getUsage(mode);
-    freshness = getFreshness(mode, "usage");
-    builtAt = getArtifactBuiltAt(mode);
+    usage = getUsage();
+    freshness = getFreshness("usage");
+    builtAt = getArtifactBuiltAt();
   } catch {
     return (
       <div className="px-5 py-8 pb-20 md:px-8">

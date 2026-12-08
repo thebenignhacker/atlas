@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-import { getArtifactBuiltAt, getFreshness, getRepos, getStats } from "@/lib/queries";
+import { getArtifactBuiltAt, getFreshness, getRepos, getStats } from "@/lib/public-artefact";
 import { sampleNotice } from "@/lib/freshness-shared";
-import { atlasMode } from "@/lib/mode";
 import { PageHeader } from "@/components/PageHeader";
 import { PortfolioStats } from "@/components/PortfolioStats";
 import { PortfolioView } from "@/components/PortfolioView";
@@ -20,13 +19,12 @@ export default async function PortfolioPage({
 }: {
   searchParams: Promise<{ attention?: string | string[] }>;
 }) {
-  const mode = atlasMode();
   const attentionOnly = (await searchParams).attention === "1";
   let repos;
   let stats;
   try {
-    repos = getRepos(mode);
-    stats = getStats(mode);
+    repos = getRepos();
+    stats = getStats();
   } catch {
     return (
       <div className="px-5 py-8 pb-20 md:px-8">
@@ -35,8 +33,8 @@ export default async function PortfolioPage({
     );
   }
 
-  const freshness = getFreshness(mode, "repos");
-  const artifactBuiltAt = getArtifactBuiltAt(mode);
+  const freshness = getFreshness("repos");
+  const artifactBuiltAt = getArtifactBuiltAt();
   // Once, so the header's notice and the Health hint name the same date.
   const sampleAsOf = sampleNotice(freshness, artifactBuiltAt)?.asOf ?? null;
 
@@ -48,11 +46,11 @@ export default async function PortfolioPage({
         freshness={freshness}
         artifactBuiltAt={artifactBuiltAt}
       />
-      <PortfolioStats stats={stats} mode={mode} />
+      <PortfolioStats stats={stats} mode="public" />
       <PortfolioView
         repos={repos}
         initialAttentionOnly={attentionOnly}
-        publicView={mode === "public"}
+        publicView={true}
         sampleAsOf={sampleAsOf}
       />
     </div>

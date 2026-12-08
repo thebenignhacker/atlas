@@ -11,7 +11,7 @@ import {
   ListTodo,
   Layers,
 } from "lucide-react";
-import type { RepoWithSignals } from "@/lib/queries";
+import type { RepoWithSignals } from "@/lib/types";
 import type { StalenessBucket } from "@/lib/types";
 import { newestFirst } from "@/lib/util/date";
 import { RepoCard } from "@/components/RepoCard";
