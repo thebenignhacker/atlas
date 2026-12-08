@@ -197,6 +197,8 @@ export interface AddCardInput {
   cwd?: string;
   /** Run the verifyCommand once on add to seed verifyResult (default true). */
   runVerify?: boolean;
+  /** Clock for the freshness decision (default: the real clock). */
+  now?: () => Date;
 }
 
 /**
@@ -232,13 +234,17 @@ export function addCard(
     verifyCheckedAt = nowIso();
   }
 
-  const now = nowIso();
+  // One clock reading: the stamp and the expiry check use the same instant.
+  const clock = input.now ?? (() => new Date());
+  const reading = clock();
+  const now = reading.toISOString();
   const freshness = computeFreshness({
     hasProvenance: provenance.length > 0,
     driftedCount,
     verifyResult,
     lastVerifiedAt: now,
     staleAfterDays: input.staleAfterDays ?? null,
+    now: reading,
   });
 
   const id = cardId(input.project, input.subject);
@@ -310,7 +316,7 @@ export function addCard(
 export function refreshCard(
   db: Database.Database,
   card: ContextCard,
-  opts: { runVerify: boolean; cwd?: string }
+  opts: { runVerify: boolean; cwd?: string; now?: () => Date }
 ): { card: ContextCard; caughtStale: boolean } {
   const cwd = opts.cwd ?? process.cwd();
   const drifted = detectDrift(card.provenance);
@@ -336,13 +342,19 @@ export function refreshCard(
     verifyResult !== "fail" &&
     (hasProvenance || verifyConfirmed);
 
-  const effectiveLastVerified = confirmedNow ? nowIso() : card.lastVerifiedAt;
+  // One clock reading: the stamp and the expiry check use the same instant.
+  const clock = opts.now ?? (() => new Date());
+  const reading = clock();
+  const effectiveLastVerified = confirmedNow
+    ? reading.toISOString()
+    : card.lastVerifiedAt;
   const next = computeFreshness({
     hasProvenance,
     driftedCount: drifted.length,
     verifyResult,
     lastVerifiedAt: effectiveLastVerified,
     staleAfterDays: card.staleAfterDays,
+    now: reading,
   });
 
   const wasFresh = card.freshness === "fresh";
@@ -402,7 +414,12 @@ export interface GetCardsFilter {
 export function getCards(
   db: Database.Database,
   filter: GetCardsFilter = {},
-  opts: { recomputeDrift?: boolean; cwd?: string; logRead?: boolean } = {}
+  opts: {
+    recomputeDrift?: boolean;
+    cwd?: string;
+    logRead?: boolean;
+    now?: () => Date;
+  } = {}
 ): ContextCard[] {
   const where: string[] = [];
   const params: Record<string, string> = {};
@@ -418,7 +435,9 @@ export function getCards(
 
   if (opts.recomputeDrift) {
     cards = cards.map(
-      (c) => refreshCard(db, c, { runVerify: false, cwd: opts.cwd }).card
+      (c) =>
+        refreshCard(db, c, { runVerify: false, cwd: opts.cwd, now: opts.now })
+          .card
     );
   }
 
