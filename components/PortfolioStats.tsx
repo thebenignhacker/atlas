@@ -1,4 +1,4 @@
-import type { AtlasStats } from "@/lib/queries";
+import type { AtlasStats } from "@/lib/types";
 import type { ResolvedMode } from "@/lib/mode";
 import { StatStrip } from "@/components/PageHeader";
 

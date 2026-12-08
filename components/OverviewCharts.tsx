@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import type { RepoWithSignals } from "@/lib/queries";
+import type { RepoWithSignals } from "@/lib/types";
 import { languageColor } from "@/lib/display";
 import type { StalenessBucket } from "@/lib/types";
 import { ChartPanel, Donut, RankBar, type Slice } from "@/components/Charts";

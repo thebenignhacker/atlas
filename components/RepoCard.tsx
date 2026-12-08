@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { GitFork, Lock, Star, ListTodo, GitPullRequest } from "lucide-react";
-import type { RepoWithSignals } from "@/lib/queries";
+import type { RepoWithSignals } from "@/lib/types";
 import { STALENESS, languageColor } from "@/lib/display";
 import { relativeTime } from "@/lib/util/date";
 

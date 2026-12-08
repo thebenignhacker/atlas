@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import { getArtifactBuiltAt, getContextCards, getContextMetrics, getFreshness } from "@/lib/queries";
-import { atlasMode } from "@/lib/mode";
+import { getArtifactBuiltAt, getContextCards, getContextMetrics, getFreshness } from "@/lib/public-artefact";
 import { PageHeader } from "@/components/PageHeader";
 import { ContextMetrics } from "@/components/ContextMetrics";
 import { ContextView } from "@/components/ContextView";
@@ -12,12 +11,11 @@ const SUBTITLE =
 export const metadata: Metadata = { title: "Context", description: SUBTITLE };
 
 export default async function ContextPage() {
-  const mode = atlasMode();
   let cards;
   let metrics;
   try {
-    cards = getContextCards(mode);
-    metrics = getContextMetrics(mode);
+    cards = getContextCards();
+    metrics = getContextMetrics();
   } catch {
     return (
       <div className="px-5 py-8 pb-20 md:px-8">
@@ -31,10 +29,10 @@ export default async function ContextPage() {
       <PageHeader
         title="Context"
         subtitle={SUBTITLE}
-        freshness={getFreshness(mode, "context")}
-        artifactBuiltAt={getArtifactBuiltAt(mode)}
+        freshness={getFreshness("context")}
+        artifactBuiltAt={getArtifactBuiltAt()}
       />
-      <ContextMetrics m={metrics} publicView={mode === "public"} />
+      <ContextMetrics m={metrics} publicView={true} />
       <ContextView cards={cards} />
     </div>
   );

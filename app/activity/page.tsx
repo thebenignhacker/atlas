@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import { getActivity, getArtifactBuiltAt, getFreshness, getRepos } from "@/lib/queries";
-import { atlasMode } from "@/lib/mode";
+import { getActivity, getArtifactBuiltAt, getFreshness, getRepos } from "@/lib/public-artefact";
 import { PageHeader } from "@/components/PageHeader";
 import { ActivityView } from "@/components/ActivityView";
 import { EmptyState } from "@/components/EmptyState";
@@ -10,12 +9,11 @@ const SUBTITLE = "Where your energy went, across every repo.";
 export const metadata: Metadata = { title: "Activity", description: SUBTITLE };
 
 export default async function ActivityPage() {
-  const mode = atlasMode();
   let events;
   let repos;
   try {
-    events = getActivity(mode, 1000);
-    repos = getRepos(mode);
+    events = getActivity(1000);
+    repos = getRepos();
   } catch {
     return (
       <div className="px-5 py-8 pb-20 md:px-8">
@@ -31,8 +29,8 @@ export default async function ActivityPage() {
       <PageHeader
         title="Activity"
         subtitle={SUBTITLE}
-        freshness={getFreshness(mode, "activity")}
-        artifactBuiltAt={getArtifactBuiltAt(mode)}
+        freshness={getFreshness("activity")}
+        artifactBuiltAt={getArtifactBuiltAt()}
       />
       <ActivityView events={events} repoMap={repoMap} />
     </div>
