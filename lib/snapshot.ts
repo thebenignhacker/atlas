@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { getReadDb, getMeta } from "@/lib/db";
 import { ownerSnapshotPath, publicSnapshotPath } from "@/lib/paths";
-import { loadConfig } from "@/lib/config";
+import { loadConfig, type AtlasConfig } from "@/lib/config";
+import type Database from "better-sqlite3";
 import { computeSignals } from "@/lib/signals";
 import { rowToCard, slug, getSessions, type CardRow } from "@/lib/context/store";
 import { getMetrics, getMetricsForCards } from "@/lib/context/metrics";
@@ -453,10 +454,16 @@ function metaSha(meta: string | null): string | null {
  * non-fork repos. Private repos, forks, todos, and local paths never appear.
  * Run locally via `npm run snapshot`; the result is safe to commit and deploy.
  */
-export function generatePublicSnapshot(): PublicSnapshot {
-  const db = getReadDb();
+export function generatePublicSnapshot(source?: {
+  db: Database.Database;
+  config: AtlasConfig;
+}): PublicSnapshot {
+  // Given a source, the build reads only its store and config and leaves the
+  // store open: the caller owns it. Without one it opens and closes the store
+  // the resolver names and reads the loaded config, as before.
+  const db = source ? source.db : getReadDb();
   try {
-    const config = loadConfig();
+    const config = source ? source.config : loadConfig();
     const allow = config.publicOwners;
     if (allow.length === 0) {
       console.warn(
@@ -941,7 +948,7 @@ export function generatePublicSnapshot(): PublicSnapshot {
       freshness,
     };
   } finally {
-    db.close();
+    if (!source) db.close();
   }
 }
 

@@ -1,6 +1,5 @@
 import os from "node:os";
 import fs from "node:fs";
-import Database from "better-sqlite3";
 import path from "node:path";
 import {
   generatePublicSnapshot,
@@ -12,41 +11,48 @@ import {
   snapshotPath,
 } from "@/lib/snapshot";
 import { loadConfig } from "@/lib/config";
-import { dbPath } from "@/lib/paths";
+import { getReadDb } from "@/lib/db";
 import { slug } from "@/lib/context/store";
 import { DEFAULT_PUBLIC_USAGE_PROJECTS, publicFeatureKey } from "@/lib/usage/catalog-meta";
+import {
+  runPlantedRowCheck,
+  type BuildResult,
+  type BuildSource,
+  type Refusal,
+  type RefusalKind,
+} from "@/lib/publish/planted-row";
+import { controlInput, plantedInput } from "@/test/publish/fixture";
 
 /** Anything that looks like an absolute or home-relative filesystem path. One
  *  definition, used by every per-field check below, so a path shape can never
  *  be caught in one section and missed in another. */
 const pathish = /(?:\/(?:Users|home|root|var|tmp|private|opt|mnt)\/|~\/|\\\\)/;
 
+type Snapshot = ReturnType<typeof generatePublicSnapshot>;
+
 /**
- * Generate the public snapshot, then ADVERSARIALLY verify it leaks nothing:
+ * ADVERSARIALLY verify a built public snapshot leaks nothing:
  *  - no home directory / username strings
  *  - no private or fork repo names
  *  - no absolute filesystem paths
- * Aborts (non-zero exit, no file written) if any check fails.
+ *  - no title or file path of a private record (todos, decisions, skipped
+ *    decision files)
+ * Returns every refusal, each with its kind; an empty list passes. Reads the
+ * store, config and home directory of `source` only, and closes nothing.
  */
-function main() {
-  // The generator stops (throws) on a repository name the shared rule cannot
-  // read (namePattern in lib/snapshot). Fail closed: no artifact, non-zero exit.
-  let snapshot: ReturnType<typeof generatePublicSnapshot>;
-  try {
-    snapshot = generatePublicSnapshot();
-  } catch (e) {
-    console.error("atlas: SNAPSHOT ABORTED — sanitization failed:");
-    console.error(`  - ${e instanceof Error ? e.message : String(e)}`);
-    process.exit(1);
-  }
+function gate(snapshot: Snapshot, source: BuildSource): Refusal[] {
   const json = JSON.stringify(snapshot, null, 2);
+  const db = source.db;
 
-  const violations: string[] = [];
+  const violations: Refusal[] = [];
+  const refuse = (line: string, kind: RefusalKind = "other"): void => {
+    violations.push({ kind, line });
+  };
 
   // A name the shared rule cannot read (it holds no letter or digit) stops the
   // build; an absent or empty value is not a name and is skipped by callers.
   const unmatchable = (who: string, name: string): void => {
-    violations.push(
+    refuse(
       `${who}: the name "${name}" cannot be matched as a whole token (it holds no letter or digit)`
     );
   };
@@ -61,27 +67,21 @@ function main() {
 
   // 1) Home dir + username must not appear ANYWHERE (path, owner, URL, text).
   //    The username is read by the shared rule, in its own letter case.
-  const home = os.homedir();
+  const home = source.home;
   const username = path.basename(home);
-  if (json.includes(home)) violations.push(`home directory path "${home}" present`);
+  if (json.includes(home)) refuse(`home directory path "${home}" present`);
   if (username) {
     if (!readable(username)) unmatchable("system username", username);
     else if (new RegExp(namePattern(username, false)).test(json))
-      violations.push(`system username "${username}" present (check repo owners/URLs)`);
+      refuse(`system username "${username}" present (check repo owners/URLs)`);
   }
 
   // 2) No private/fork repo names anywhere (incl. bare references in commit
-  //    messages, descriptions, AI summaries). FAIL CLOSED if the DB is absent.
-  // Was path.join(process.cwd(), "data", "atlas.db"): the gate opened a
-  // DIFFERENT database from the one lib/snapshot just read whenever
-  // ATLAS_DATA_DIR was set, so it could verify the wrong data and pass.
-  const gateDbPath = dbPath();
-  if (!fs.existsSync(gateDbPath)) {
-    violations.push(
-      "source database not found — cannot verify private repo names are absent (fail-closed)"
-    );
-  } else {
-    const db = new Database(gateDbPath, { readonly: true });
+  //    messages, descriptions, AI summaries). The gate reads the store the
+  //    build just read (source.db): once it opened a store of its own, which
+  //    was a different one whenever ATLAS_DATA_DIR was set, so it could verify
+  //    the wrong data and pass.
+  {
     // Each hidden row goes by its directory name and, when it differs, by its
     // GitHub name (repoName), which takes the directory name's steps below.
     // Mirrors lib/snapshot.
@@ -97,7 +97,6 @@ function main() {
           ]
         : [{ slug: h.slug, name: h.name }]
     );
-    db.close();
     // Every identifier this snapshot publishes on purpose. Compared against the
     // WHOLE token a hidden name is found inside, below.
     const publicIdentifiers = new Set(
@@ -132,15 +131,16 @@ function main() {
       }
       const leaked = hiddenNameLeak(h.name, json, publicIdentifiers);
       if (leaked !== null)
-        violations.push(
-          `hidden repo name "${h.name}" referenced in snapshot text (as "${leaked}")`
+        refuse(
+          `hidden repo name "${h.name}" referenced in snapshot text (as "${leaked}")`,
+          "repository-name"
         );
     }
   }
 
   // 3) No absolute unix paths anywhere (common home + system roots).
   if (/\/(?:Users|home|root)\/[\w.-]+/.test(json))
-    violations.push("absolute filesystem path present");
+    refuse("absolute filesystem path present", "local-path");
 
   // 4) No credential-like tokens (GitHub PAT, AWS key, OpenAI/Anthropic key,
   //    Slack token, private-key header) anywhere in the snapshot text.
@@ -153,7 +153,7 @@ function main() {
     ["private key block", /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ];
   for (const [label, re] of tokenPatterns) {
-    if (re.test(json)) violations.push(`possible ${label} present`);
+    if (re.test(json)) refuse(`possible ${label} present`);
   }
 
   // 5) Context cards: only PUBLIC cards, and never their guts (source paths,
@@ -161,17 +161,17 @@ function main() {
   //    layout and internal commands even though the claim itself is public.
   for (const c of snapshot.contextCards) {
     if (c.visibility !== "public")
-      violations.push(`non-public context card "${c.id}" present in snapshot`);
+      refuse(`non-public context card "${c.id}" present in snapshot`);
     if (c.sensitive)
-      violations.push(`SENSITIVE context card "${c.id}" present in snapshot`);
+      refuse(`SENSITIVE context card "${c.id}" present in snapshot`);
     if (c.provenance.length > 0)
-      violations.push(`context card "${c.id}" leaked provenance paths`);
+      refuse(`context card "${c.id}" leaked provenance paths`);
     if (c.verifyCommand)
-      violations.push(`context card "${c.id}" leaked a verify command`);
+      refuse(`context card "${c.id}" leaked a verify command`);
     if (c.driftedPaths.length > 0)
-      violations.push(`context card "${c.id}" leaked drifted paths`);
+      refuse(`context card "${c.id}" leaked drifted paths`);
     if (c.originSessionId)
-      violations.push(`context card "${c.id}" leaked an origin session id`);
+      refuse(`context card "${c.id}" leaked an origin session id`);
   }
 
   // 6) Published metrics must describe ONLY the public cards — never disclose
@@ -179,15 +179,15 @@ function main() {
   const m = snapshot.contextMetrics;
   const freshnessSum = Object.values(m.freshness).reduce((a, b) => a + b, 0);
   if (m.totalCards !== snapshot.contextCards.length)
-    violations.push(
+    refuse(
       `contextMetrics.totalCards (${m.totalCards}) != public card count (${snapshot.contextCards.length}) — leaks private card count`
     );
   if (freshnessSum !== snapshot.contextCards.length)
-    violations.push(
+    refuse(
       `contextMetrics freshness sum (${freshnessSum}) != public card count (${snapshot.contextCards.length}) — leaks private card freshness`
     );
   if (m.reads !== 0)
-    violations.push(`contextMetrics.reads (${m.reads}) should be 0 publicly (owner usage)`);
+    refuse(`contextMetrics.reads (${m.reads}) should be 0 publicly (owner usage)`);
 
   // 7) SENSITIVE content must NEVER appear — a hard never-publish that holds
   //    even for GitHub-public repos. Re-derive the sensitive set independently
@@ -195,25 +195,19 @@ function main() {
   //    a sensitive repo (by slug or name), a sensitive card (by id or its
   //    distinctive claim/subject text), or any sensitive repo in snapshot.repos.
   // loadConfig has already canonicalized these to slug form.
-  const sensitiveSlugs = loadConfig().sensitiveRepos;
+  const sensitiveSlugs = source.config.sensitiveRepos;
   const sensitiveSlugSet = new Set(sensitiveSlugs);
   if (sensitiveSlugs.length > 0) {
-    if (!fs.existsSync(gateDbPath)) {
-      violations.push(
-        "source database not found — cannot verify sensitive content is absent (fail-closed)"
-      );
-    } else {
-      const db = new Database(gateDbPath, { readonly: true });
+    {
       // Fail closed (don't crash) if the DB predates the sensitive column: the
       // flag-based exclusion can't be trusted, so abort the snapshot.
       const hasSensitiveCol = (
         db.prepare("PRAGMA table_info(context_cards)").all() as { name: string }[]
       ).some((c) => c.name === "sensitive");
       if (!hasSensitiveCol) {
-        violations.push(
+        refuse(
           "context_cards predates the `sensitive` column — run `npm run setup-db` to migrate (fail-closed)"
         );
-        db.close();
       } else {
         const sensitiveRepoRows = db
           .prepare(
@@ -272,7 +266,6 @@ function main() {
             (c.repoSlug && withheldSlugSet.has(slug(c.repoSlug))) ||
             withheldSlugSet.has(slug(c.project))
         );
-        db.close();
 
         const publicSlugSet = new Set(snapshot.repos.map((r) => r.slug));
         // The identifiers of a listed row looked for as words below: its slug,
@@ -360,7 +353,7 @@ function main() {
         };
         for (const r of sensitiveRepoRows) {
           if (publicSlugSet.has(r.slug))
-            violations.push(`sensitive repo "${r.slug}" present in snapshot.repos`);
+            refuse(`sensitive repo "${r.slug}" present in snapshot.repos`);
           const cleared = clearedFor(r);
           for (const token of listedTokens(r)) {
             if (!token) continue;
@@ -369,7 +362,7 @@ function main() {
               continue;
             }
             if (listedIdentifierLeak(token, json, cleared) !== null)
-              violations.push(`sensitive repo identifier "${token}" present in snapshot text`);
+              refuse(`sensitive repo identifier "${token}" present in snapshot text`);
           }
         }
         // The checks above look for the listed clone's own identifiers. Another
@@ -377,7 +370,7 @@ function main() {
         // its own, so also refuse any published card with the owner and repoName
         // of a listed row.
         for (const [listed, clone] of sensitiveRepoClones(sensitiveRepoRows, snapshot.repos))
-          violations.push(
+          refuse(
             `sensitive repo "${listed}" present in snapshot.repos through the clone "${clone}"`
           );
         // The one-card rule publishes one clone of each GitHub repository and
@@ -412,7 +405,7 @@ function main() {
               if (!token || !readable(token)) continue;
               const word = new RegExp(namePattern(token, false), "i");
               if (word.test(row.slug) || word.test(row.name))
-                violations.push(
+                refuse(
                   `sensitive repo identifier "${token}" names "${row.slug}", a clone of the published repository "${published}"`
                 );
             }
@@ -452,14 +445,14 @@ function main() {
         const publicCardIds = new Set(snapshot.contextCards.map((c) => c.id));
         for (const c of sensitiveCards) {
           if (publicCardIds.has(c.id))
-            violations.push(`sensitive context card "${c.id}" present in snapshot`);
+            refuse(`sensitive context card "${c.id}" present in snapshot`);
           if (json.includes(c.id))
-            violations.push(`sensitive context card id "${c.id}" referenced in snapshot text`);
+            refuse(`sensitive context card id "${c.id}" referenced in snapshot text`);
           for (const text of [c.subject, c.claim]) {
             const t = (text ?? "").trim();
             if (publishedNames.has(t.toLowerCase())) continue;
             if (t.length >= 12 && json.includes(t))
-              violations.push(`sensitive card text from "${c.id}" present in snapshot`);
+              refuse(`sensitive card text from "${c.id}" present in snapshot`);
           }
           for (const tok of [
             ...distinctiveTokens(c.subject),
@@ -468,7 +461,7 @@ function main() {
           ]) {
             if (publishedNames.has(tok.toLowerCase())) continue;
             if (listedIdentifierLeak(tok, json, publishedIdentifiers) !== null)
-              violations.push(
+              refuse(
                 `distinctive sensitive token "${tok}" (from card "${c.id}") present in snapshot text`
               );
           }
@@ -480,7 +473,7 @@ function main() {
             (c.repoSlug && sensitiveSlugSet.has(slug(c.repoSlug))) ||
             sensitiveSlugSet.has(slug(c.project))
           )
-            violations.push(`card "${c.id}" under a sensitive repo present in snapshot`);
+            refuse(`card "${c.id}" under a sensitive repo present in snapshot`);
         }
       }
     }
@@ -492,42 +485,42 @@ function main() {
   //    tool-use id or path separator may ride along inside a feature name.
   const usage = snapshot.usage;
   if (!usage) {
-    violations.push("usage rollup missing from snapshot (fail-closed)");
+    refuse("usage rollup missing from snapshot (fail-closed)");
   } else {
     if (usage.recentEvents !== undefined)
-      violations.push("usage.recentEvents present — owner-only raw events leaked");
+      refuse("usage.recentEvents present — owner-only raw events leaked");
     const uj = JSON.stringify(usage);
     for (const field of ["cwd", "gitBranch", "paramKeys"]) {
       if (uj.includes(`"${field}"`))
-        violations.push(`usage rollup leaked owner-only field "${field}"`);
+        refuse(`usage rollup leaked owner-only field "${field}"`);
     }
     if (/toolu_[A-Za-z0-9]+/.test(uj))
-      violations.push("usage rollup leaked a tool-use id");
+      refuse("usage rollup leaked a tool-use id");
     // Shape guard (don't rely on a bare throw to stay fail-closed): if the
     // rollup is malformed, record a violation instead of crashing past the loops.
     if (!Array.isArray(usage.projects) || !Array.isArray(usage.features)) {
-      violations.push("usage rollup malformed — projects/features are not arrays");
+      refuse("usage rollup malformed — projects/features are not arrays");
     } else {
-      const cfg = loadConfig().publicUsageProjects;
+      const cfg = source.config.publicUsageProjects;
       const allowedProjects = new Set([
         ...(cfg.length ? cfg : DEFAULT_PUBLIC_USAGE_PROJECTS),
         "other",
       ]);
       for (const p of usage.projects) {
         if (!allowedProjects.has(p.project))
-          violations.push(`usage project "${p.project}" not in the public allowlist`);
+          refuse(`usage project "${p.project}" not in the public allowlist`);
       }
       // A leaked filesystem path — NOT the legitimate "/" in a slash-command key
       // like "command:/clear". Genuine path markers only (home/system roots, "~/").
       for (const f of usage.features) {
         if (pathish.test(f.feature) || pathish.test(f.displayName))
-          violations.push(`usage feature "${f.feature}" contains a filesystem path`);
+          refuse(`usage feature "${f.feature}" contains a filesystem path`);
         // Every published feature key must be allowlist-clean: a user-authored
         // skill/workflow/command/mcp/agent name that isn't on the known-safe list
         // could embed a private client/project name. publicFeatureKey is
         // idempotent on clean keys, so any inequality means a name slipped through.
         if (publicFeatureKey(f.feature) !== f.feature)
-          violations.push(
+          refuse(
             `usage feature "${f.feature}" is not allowlist-clean — possible private name leak`
           );
       }
@@ -535,15 +528,15 @@ function main() {
       // keys — a routine could otherwise carry a private skill/workflow/command
       // name), and the generated scaffold text must contain no filesystem path.
       if (!Array.isArray(usage.routines)) {
-        violations.push("usage rollup malformed — routines is not an array");
+        refuse("usage rollup malformed — routines is not an array");
       } else {
         for (const r of usage.routines) {
           for (const step of r.steps) {
             if (publicFeatureKey(step) !== step)
-              violations.push(`routine step "${step}" is not allowlist-clean`);
+              refuse(`routine step "${step}" is not allowlist-clean`);
           }
           if (pathish.test(r.scaffold))
-            violations.push("routine scaffold contains a filesystem path");
+            refuse("routine scaffold contains a filesystem path");
         }
       }
     }
@@ -556,18 +549,18 @@ function main() {
   //    it must not be publishable at all.
   const freshness = snapshot.freshness;
   if (!freshness || typeof freshness !== "object") {
-    violations.push("freshness block missing from snapshot (fail-closed)");
+    refuse("freshness block missing from snapshot (fail-closed)");
   } else {
     for (const required of ["repos", "activity", "usage", "context"]) {
       if (!freshness[required])
-        violations.push(`freshness section "${required}" missing`);
+        refuse(`freshness section "${required}" missing`);
     }
     // Owner-only sections must not appear even as an empty shell: their mere
     // presence would disclose that private todos/sessions exist and when they
     // were last touched.
     for (const ownerOnly of ["todos", "decisions", "sessions", "sessionBoard", "roadmap", "strategy", "tokens"]) {
       if (freshness[ownerOnly])
-        violations.push(`freshness leaked owner-only section "${ownerOnly}"`);
+        refuse(`freshness leaked owner-only section "${ownerOnly}"`);
     }
   }
   // Owner-only top-level sections must be absent from the public artifact
@@ -575,29 +568,141 @@ function main() {
   // private todo tree.
   for (const ownerOnly of ["todos", "decisions", "decisionSkips", "sessions", "sessionBoard", "roadmap", "strategy", "tokens"]) {
     if (ownerOnly in (snapshot as unknown as Record<string, unknown>))
-      violations.push(`owner-only section "${ownerOnly}" present in public snapshot`);
+      refuse(`owner-only section "${ownerOnly}" present in public snapshot`);
   }
   {
     for (const [name, f] of Object.entries(freshness)) {
       if (f.builtAt !== snapshot.generatedAt)
-        violations.push(
+        refuse(
           `freshness section "${name}" builtAt disagrees with snapshot generatedAt`
         );
       // Collector notes quote what they were reading; the sanitizer strips paths
       // and check 3 greps the whole document, but assert per-field so a failure
       // names the section instead of the whole file.
       if (f.note && pathish.test(f.note))
-        violations.push(`freshness note for "${name}" contains a filesystem path`);
+        refuse(`freshness note for "${name}" contains a filesystem path`);
     }
   }
 
-  if (violations.length > 0) {
-    console.error("atlas: SNAPSHOT ABORTED — sanitization failed:");
-    for (const v of violations) console.error(`  - ${v}`);
+  // 10) No title or file path of a private record. The store holds a path and
+  //     a title in todos (roadmap items are files the scan reads as todos rows)
+  //     and in decisions, and a path in decision_skips. They are read from the
+  //     store the build read, never from a file. A title, trimmed, of 12
+  //     characters or more (as check 7) and a non-empty path are refused when
+  //     the artifact's text holds them in their JSON form. A title that is, in
+  //     lower case, a published card's name, slug or repoName, or that a
+  //     published commit title or last commit message holds, is skipped: that
+  //     text is the public repository's own. A null or empty value, a shorter
+  //     title, an empty table and a table the store lacks add nothing.
+  {
+    const inJson = (value: string): boolean => json.includes(JSON.stringify(value).slice(1, -1));
+    const publicIdentifiers = new Set(
+      snapshot.repos
+        .flatMap((r) => [r.name, r.slug, r.repoName])
+        .filter((v): v is string => !!v)
+        .map((v) => v.toLowerCase())
+    );
+    const publicTexts = [
+      ...snapshot.activity.filter((e) => e.type === "commit").map((e) => e.title),
+      ...snapshot.repos.map((r) => r.lastCommitMsg),
+    ].filter((v): v is string => !!v);
+    const columnsOf = (table: string): Set<string> =>
+      new Set(
+        (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name)
+      );
+    for (const table of ["todos", "decisions", "decision_skips"]) {
+      const columns = columnsOf(table);
+      if (!columns.has("id")) continue;
+      const wanted = ["title", "path"].filter((c) => columns.has(c));
+      if (wanted.length === 0) continue;
+      const rows = db.prepare(`SELECT id, ${wanted.join(", ")} FROM ${table}`).all() as {
+        id: string;
+        title?: string | null;
+        path?: string | null;
+      }[];
+      for (const row of rows) {
+        const title = (row.title ?? "").trim();
+        if (
+          title.length >= 12 &&
+          !publicIdentifiers.has(title.toLowerCase()) &&
+          !publicTexts.some((t) => t.includes(title)) &&
+          inJson(title)
+        )
+          refuse(`private title "${title}" present (${table} ${row.id})`, "title");
+        const file = (row.path ?? "").trim();
+        if (file !== "" && inJson(file))
+          refuse(`record file path "${file}" present (${table} ${row.id})`, "record-path");
+      }
+    }
+  }
+
+  return violations;
+}
+
+/**
+ * Build the public snapshot from `source`, gate it, and write it to `file` only
+ * when nothing is refused. The generator stops (throws) on a repository name
+ * the shared rule cannot read (namePattern in lib/snapshot): that is one
+ * refusal, and nothing is written. Closes nothing.
+ */
+function buildTo(source: BuildSource, file: string): BuildResult<Snapshot> {
+  let snapshot: Snapshot;
+  try {
+    snapshot = generatePublicSnapshot({ db: source.db, config: source.config });
+  } catch (e) {
+    return { refusals: [{ kind: "other", line: e instanceof Error ? e.message : String(e) }], snapshot: null };
+  }
+  const refusals = gate(snapshot, source);
+  if (refusals.length === 0) fs.writeFileSync(file, JSON.stringify(snapshot, null, 2));
+  return { refusals, snapshot };
+}
+
+/**
+ * Prove the gate first, then build the real artifact. The build and the gate
+ * write a clean synthetic store and refuse one with planted private values,
+ * naming each, before the real store is opened; if either goes otherwise, the
+ * build stops. Aborts (non-zero exit, no file written) if any check fails.
+ */
+function main() {
+  const control = controlInput();
+  const planted = plantedInput();
+  let check: ReturnType<typeof runPlantedRowCheck<Snapshot>>;
+  try {
+    check = runPlantedRowCheck(buildTo, control, planted);
+  } finally {
+    control.db.close();
+    planted.db.close();
+  }
+  for (const line of check.lines) console.log(line);
+  if (!check.ok) {
+    console.error("atlas: planted-row check failed");
+    for (const r of check.control) console.error(`  - control: [${r.kind}] ${r.line}`);
+    for (const r of check.planted) console.error(`  - planted: [${r.kind}] ${r.line}`);
     process.exit(1);
   }
 
-  fs.writeFileSync(snapshotPath(), json);
+  let db: ReturnType<typeof getReadDb>;
+  try {
+    db = getReadDb();
+  } catch (e) {
+    console.error("atlas: SNAPSHOT ABORTED — sanitization failed:");
+    console.error(`  - ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  let result: BuildResult<Snapshot>;
+  try {
+    result = buildTo({ db, config: loadConfig(), home: os.homedir() }, snapshotPath());
+  } finally {
+    db.close();
+  }
+
+  if (result.refusals.length > 0 || result.snapshot === null) {
+    console.error("atlas: SNAPSHOT ABORTED — sanitization failed:");
+    for (const v of result.refusals) console.error(`  - ${v.line}`);
+    process.exit(1);
+  }
+
+  const snapshot = result.snapshot;
   const usageFresh = snapshot.freshness?.usage;
   console.log(
     `atlas: public snapshot written (${snapshot.repos.length} public repos, ${snapshot.activity.length} events, ${Object.keys(snapshot.summaries).length} summaries, ${snapshot.contextCards.length} public context cards). Sanitization checks passed.`
