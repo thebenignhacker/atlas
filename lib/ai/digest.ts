@@ -4,8 +4,7 @@ import { complete } from "@/lib/ai/provider";
 import { isRepoAIEligible } from "@/lib/ai/policy";
 import { getCached, saveOutput, hashContent } from "@/lib/ai/cache";
 import { getLearningPreamble } from "@/lib/ai/learning";
-import { isOwnerMode, type ResolvedMode } from "@/lib/mode";
-import { loadOwnerSnapshot } from "@/lib/snapshot";
+import type { ResolvedMode } from "@/lib/mode";
 import { relativeTime } from "@/lib/util/date";
 import { recentEventLine } from "@/lib/ai/digest-lines";
 
@@ -134,8 +133,6 @@ export async function generateDigest(force = false): Promise<DigestResult> {
 
 /** Read the last digest from cache without generating a new one. */
 export function getLastDigest(mode?: ResolvedMode): DigestResult | null {
-  // Owner deployment has no DB; the digest is baked into the snapshot.
-  if (mode ? mode === "owner" : isOwnerMode()) return loadOwnerSnapshot().digest;
   const cached = getCached(
     "portfolio",
     "global",

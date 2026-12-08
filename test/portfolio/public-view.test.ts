@@ -51,8 +51,8 @@ test("the public view's stat strip leaves out the tiles its snapshot cannot fill
   assert.deepEqual(tileLabels(strip("public")), PUBLIC_TILES);
 });
 
-test("the local and owner views keep every stat tile", () => {
-  for (const mode of ["local", "owner"] as const) {
+test("the local view keeps every stat tile", () => {
+  for (const mode of ["local"] as const) {
     assert.deepEqual(tileLabels(strip(mode)), ALL_TILES, `${mode} view`);
   }
 });

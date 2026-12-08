@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { getActivity, getArtifactBuiltAt, getFreshness, getRepos } from "@/lib/queries";
-import { getRequestMode } from "@/lib/request-mode";
+import { atlasMode } from "@/lib/mode";
 import { PageHeader } from "@/components/PageHeader";
 import { ActivityView } from "@/components/ActivityView";
 import { EmptyState } from "@/components/EmptyState";
@@ -10,7 +10,7 @@ const SUBTITLE = "Where your energy went, across every repo.";
 export const metadata: Metadata = { title: "Activity", description: SUBTITLE };
 
 export default async function ActivityPage() {
-  const mode = await getRequestMode();
+  const mode = atlasMode();
   let events;
   let repos;
   try {

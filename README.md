@@ -210,7 +210,7 @@ is left out of the totals.
 
 ## Deployment modes
 
-Atlas runs in four modes from one codebase, selected by `ATLAS_MODE`. An unset or
+Atlas runs in two modes from one codebase, selected by `ATLAS_MODE`. An unset or
 unrecognised value selects public, the least privileged mode. `npm run dev` sets
 `ATLAS_MODE=local`. `npm start` does not set it, so a production build serves the public
 view unless you set `ATLAS_MODE` yourself.
@@ -220,14 +220,6 @@ view unless you set `ATLAS_MODE` yourself.
 - **Public (default, `ATLAS_MODE=public`):** reads only `public-snapshot.json` and serves
   a sanitized, read-only view. Private repos, forks, local file paths, todos, and settings
   are never present. The full database is never deployed, so it cannot leak.
-- **Owner (`ATLAS_MODE=owner`):** reads `owner-snapshot.json` (your full data) behind a
-  password — a standalone private deployment.
-- **Unified (`ATLAS_MODE=unified`):** ONE deployment that serves the public showcase to
-  everyone and your full private data once you log in. The data source is chosen **per
-  request** — a request with a valid owner session reads the owner snapshot, everyone else
-  reads the public one. Both snapshots are bundled; owner data is never served without a
-  verified session. This is how the public site and the private view live on a single
-  project.
 
 ### Public demo
 

@@ -10,8 +10,8 @@ import path from "node:path";
  */
 
 const ROOT = process.cwd();
-const PAGES = ["page.tsx", "activity/page.tsx", "context/page.tsx", "usage/page.tsx", "repo/[slug]/page.tsx", "login/page.tsx"];
-const ROUTES = ["api/login/route.ts", "api/logout/route.ts"];
+const PAGES = ["page.tsx", "activity/page.tsx", "context/page.tsx", "usage/page.tsx", "repo/[slug]/page.tsx"];
+const ROUTES: string[] = [];
 const GONE_PAGES = ["decisions", "digest", "roadmap", "session-board", "sessions", "settings", "strategy", "todos", "tokens"];
 const GONE_ROUTES = ["roadmap", "feedback", "ai/digest", "ai/summarize"];
 const GONE_COMPONENTS = ["OwnerOnly", "DigestView", "Markdown", "RoadmapBoard", "SessionBoardView", "SessionsView", "StrategyBoard", "TodoView"];
@@ -86,14 +86,14 @@ function removedLinks(root: string): string[] {
   return found;
 }
 
-test("every page under app/ is one of the six pages of the site", () => {
+test("every page under app/ is one of the five pages of the site", () => {
   const all = walk(path.join(ROOT, "app")).filter((f) => path.basename(f) === "page.tsx");
   console.log("pages: " + all.length);
   assert.equal(all.length, PAGES.length);
   assert.deepEqual(strayPages(ROOT), []);
 });
 
-test("every route under app/ is one of the two routes of the site", () => {
+test("the site has no route under app/", () => {
   const all = walk(path.join(ROOT, "app")).filter((f) => path.basename(f) === "route.ts");
   console.log("routes: " + all.length);
   assert.equal(all.length, ROUTES.length);
