@@ -2,7 +2,7 @@
   "name": "atlas",
   "version": "0.1.0",
   "private": true,
-  "description": "A local-first command center for developers who build many projects with LLM coding tools.",
+  "description": "A portfolio site built from one published snapshot file, with command-line tools that scan local repositories and keep a context store.",
   "license": "MIT",
   "author": "thebenignhacker",
   "homepage": "https://github.com/thebenignhacker/atlas#readme",
