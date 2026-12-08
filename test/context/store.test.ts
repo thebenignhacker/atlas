@@ -204,3 +204,52 @@ test("freshOnly filter hides flagged cards", () => {
   assert.equal(fresh.length, 1);
   assert.equal(fresh[0].subject, "good");
 });
+
+// A clock that starts at 2026-01-01T00:00:00.000Z and moves forward 1 ms at
+// every reading, so any two readings of one decision would differ.
+function steppingClock(): () => Date {
+  let t = Date.parse("2026-01-01T00:00:00.000Z");
+  return () => new Date(t++);
+}
+
+test("provenance card with a limit of 0 days stays fresh when the clock moves at every reading", () => {
+  const db = freshDb();
+  const file = tmpFile("v1");
+  const cwd = path.dirname(file);
+  const now = steppingClock();
+  const added = addCard(db, {
+    project: "demo",
+    subject: "stable fact",
+    claim: "still true",
+    sourcePaths: ["manifest.txt"],
+    staleAfterDays: 0,
+    cwd,
+    now,
+  });
+  assert.equal(added.freshness, "fresh");
+  assert.equal(added.lastVerifiedAt, "2026-01-01T00:00:00.000Z");
+
+  const [c] = getCards(db, { project: "demo" }, { recomputeDrift: true, cwd, now });
+  assert.equal(c.freshness, "fresh");
+  assert.equal(c.lastVerifiedAt, "2026-01-01T00:00:00.001Z");
+  assert.equal(caughtEvents(db), 0);
+});
+
+test("verify-only card with a limit of 0 days expires on the next read when the clock has moved", () => {
+  const db = freshDb();
+  const now = steppingClock();
+  const added = addCard(db, {
+    project: "svc",
+    subject: "health",
+    claim: "service responds",
+    verifyCommand: "true",
+    staleAfterDays: 0,
+    now,
+  });
+  assert.equal(added.freshness, "fresh");
+
+  const [c] = getCards(db, { project: "svc" }, { recomputeDrift: true, now });
+  assert.equal(c.freshness, "expired");
+  assert.equal(c.lastVerifiedAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(caughtEvents(db), 1);
+});
