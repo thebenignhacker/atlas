@@ -7,13 +7,12 @@ const nextConfig: NextConfig = {
   turbopack: { root: __dirname },
   // better-sqlite3 is a native module — keep it out of the server bundle.
   serverExternalPackages: ["better-sqlite3"],
-  // The snapshots are read via fs at runtime in the deployed modes. Force Next's
-  // output file tracing to include them in the serverless bundle (Vercel), or the
-  // deployed function 500s with ENOENT. owner-snapshot.json is gitignored and only
-  // present when building/deploying the owner project; tracing tolerates its
-  // absence on the public build.
+  // The public snapshot is read via fs at runtime in the public mode. Force
+  // Next's output file tracing to include it in the serverless bundle, or the
+  // deployed function 500s with ENOENT. It is the only file listed: the server
+  // bundle carries no other data file.
   outputFileTracingIncludes: {
-    "/**/*": ["./public-snapshot.json", "./owner-snapshot.json"],
+    "/**/*": ["./public-snapshot.json"],
   },
   // Don't announce the framework on every response.
   poweredByHeader: false,

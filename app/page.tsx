@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { getArtifactBuiltAt, getFreshness, getRepos, getStats } from "@/lib/queries";
 import { sampleNotice } from "@/lib/freshness-shared";
-import { getRequestMode } from "@/lib/request-mode";
+import { atlasMode } from "@/lib/mode";
 import { PageHeader } from "@/components/PageHeader";
 import { PortfolioStats } from "@/components/PortfolioStats";
 import { PortfolioView } from "@/components/PortfolioView";
@@ -20,7 +20,7 @@ export default async function PortfolioPage({
 }: {
   searchParams: Promise<{ attention?: string | string[] }>;
 }) {
-  const mode = await getRequestMode();
+  const mode = atlasMode();
   const attentionOnly = (await searchParams).attention === "1";
   let repos;
   let stats;

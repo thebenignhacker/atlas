@@ -97,7 +97,7 @@ test("the site's own copy uses no em dash", () => {
     ...filesUnder(join(ROOT, "components"), /\.tsx?$/),
     ...LIB_COPY.map((f) => join(ROOT, f)),
   ];
-  assert.ok(files.length >= 31, `expected the app, components and copy modules, got ${files.length} files`);
+  assert.ok(files.length >= 28, `expected the app, components and copy modules, got ${files.length} files`);
   const hits = files.flatMap((f) => emDashCopy(relative(ROOT, f), readFileSync(f, "utf8")));
   assert.deepEqual(hits, [], `copy with an em dash (use a colon, a comma or a full stop):\n${hits.join("\n")}`);
 });

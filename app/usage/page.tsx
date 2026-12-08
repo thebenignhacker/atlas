@@ -5,7 +5,7 @@ import { UsageCharts } from "@/components/UsageCharts";
 import { Sparkline } from "@/components/Sparkline";
 import { EmptyState } from "@/components/EmptyState";
 import { ShowMoreList } from "@/components/ShowMore";
-import { getRequestMode } from "@/lib/request-mode";
+import { atlasMode } from "@/lib/mode";
 import { CATEGORY_META } from "@/lib/usage/catalog-meta";
 import type { FeatureUsage, Routine, RoutineKind } from "@/lib/usage/types";
 import { relativeTime } from "@/lib/util/date";
@@ -122,7 +122,7 @@ function FeatureCard({ f }: { f: FeatureUsage }) {
 }
 
 export default async function UsagePage() {
-  const mode = await getRequestMode();
+  const mode = atlasMode();
   let usage;
   let freshness = null;
   let builtAt: string | null = null;

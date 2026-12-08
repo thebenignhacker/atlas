@@ -16,7 +16,7 @@ import {
   getRepoSummary,
   type RepoWithSignals,
 } from "@/lib/queries";
-import { getRequestMode } from "@/lib/request-mode";
+import { atlasMode } from "@/lib/mode";
 import { repoMetadata } from "@/lib/repo-metadata";
 import { STALENESS, languageColor, PRIORITY } from "@/lib/display";
 import { relativeTime } from "@/lib/util/date";
@@ -38,7 +38,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const mode = await getRequestMode();
+  const mode = atlasMode();
   let repo: RepoWithSignals | null = null;
   try {
     repo = getRepo(mode, slug);
@@ -54,7 +54,7 @@ export default async function RepoPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const mode = await getRequestMode();
+  const mode = atlasMode();
   let repo;
   try {
     repo = getRepo(mode, slug);

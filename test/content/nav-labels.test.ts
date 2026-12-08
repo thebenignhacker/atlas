@@ -33,15 +33,15 @@ function items(html: string): { name: string; labelClasses: string[][] }[] {
   return out;
 }
 
-function render(mode: "local" | "public" | "owner", authEnabled: boolean, signedIn = false): string {
-  return renderToStaticMarkup(inAppRouter(createElement(Sidebar, { mode, authEnabled, signedIn }), "/usage"));
+function render(mode: "local" | "public"): string {
+  return renderToStaticMarkup(inAppRouter(createElement(Sidebar, { mode }), "/usage"));
 }
 
 test("every sidebar item in the public view shows its label below md", () => {
-  const found = items(render("public", true));
+  const found = items(render("public"));
   assert.deepEqual(
     found.map((i) => i.name),
-    ["Portfolio", "Context", "Usage", "Activity", "Owner login"]
+    ["Portfolio", "Context", "Usage", "Activity"]
   );
   for (const { name, labelClasses } of found) {
     assert.equal(labelClasses.length, 1, `${name} has one label span`);
@@ -49,8 +49,8 @@ test("every sidebar item in the public view shows its label below md", () => {
   }
 });
 
-test("every sidebar item in the owner view shows its label below md", () => {
-  const found = items(render("owner", true, true));
+test("every sidebar item in the local view shows its label below md", () => {
+  const found = items(render("local"));
   assert.deepEqual(
     found.map((i) => i.name),
     [
@@ -58,7 +58,6 @@ test("every sidebar item in the owner view shows its label below md", () => {
       "Context",
       "Usage",
       "Activity",
-      "Sign out",
     ]
   );
   for (const { name, labelClasses } of found) {
@@ -71,7 +70,7 @@ test("the sidebar scrolls when its items are taller than the screen, without a s
   // phone screen, and the rail is fixed to the viewport. A scrollbar that takes
   // layout width (10px in headless Chrome) pushed "Roadmap", "Sessions" and
   // "Decisions" past the edge of the rail.
-  const attr = render("owner", true, true).match(/^<aside class="([^"]*)"/)?.[1] ?? "";
+  const attr = render("local").match(/^<aside class="([^"]*)"/)?.[1] ?? "";
   const aside = attr.replace(/&gt;/g, ">").replace(/&amp;/g, "&").split(" ");
   for (const c of ["overflow-y-auto", "max-md:[scrollbar-width:none]", "max-md:[&::-webkit-scrollbar]:hidden"]) {
     assert.ok(aside.includes(c), `${c}: ${aside.join(" ")}`);

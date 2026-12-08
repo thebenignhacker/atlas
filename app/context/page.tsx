@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { getArtifactBuiltAt, getContextCards, getContextMetrics, getFreshness } from "@/lib/queries";
-import { getRequestMode } from "@/lib/request-mode";
+import { atlasMode } from "@/lib/mode";
 import { PageHeader } from "@/components/PageHeader";
 import { ContextMetrics } from "@/components/ContextMetrics";
 import { ContextView } from "@/components/ContextView";
@@ -12,7 +12,7 @@ const SUBTITLE =
 export const metadata: Metadata = { title: "Context", description: SUBTITLE };
 
 export default async function ContextPage() {
-  const mode = await getRequestMode();
+  const mode = atlasMode();
   let cards;
   let metrics;
   try {

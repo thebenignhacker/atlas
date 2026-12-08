@@ -1,8 +1,7 @@
 import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { loadConfig } from "@/lib/config";
-import { isOwnerMode, type ResolvedMode } from "@/lib/mode";
-import { loadOwnerSnapshot } from "@/lib/snapshot";
+import type { ResolvedMode } from "@/lib/mode";
 
 export interface CompletionResult {
   text: string;
@@ -25,9 +24,6 @@ export type AIAvailability =
 
 /** Is the AI layer usable right now? Drives graceful UI degradation. */
 export function aiAvailability(mode?: ResolvedMode): AIAvailability {
-  // Owner deployment has no API key on the host; report the availability that
-  // was captured locally when the snapshot was generated.
-  if (mode ? mode === "owner" : isOwnerMode()) return loadOwnerSnapshot().ai;
   const { ai } = loadConfig();
   if (!ai.enabled) return { ok: false, reason: "AI is disabled in atlas.config.json (ai.enabled = false)." };
   switch (ai.provider) {

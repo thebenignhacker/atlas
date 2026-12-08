@@ -52,7 +52,7 @@ describe("the README's deployment modes agree with the code", () => {
 
   test("each mode's label names the value that selects it", () => {
     const labels = modeLabels();
-    assert.deepEqual(labels.map((l) => l.mode).sort(), ["local", "owner", "public", "unified"]);
+    assert.deepEqual(labels.map((l) => l.mode).sort(), ["local", "public"]);
     for (const { mode, detail } of labels) {
       assert.ok(detail.includes(`\`ATLAS_MODE=${mode}\``), `the ${mode} label names ATLAS_MODE=${mode}`);
       process.env.ATLAS_MODE = mode;

@@ -77,7 +77,7 @@ test("the root layout keeps a site description for the pages that set none", () 
 });
 
 test("every section page describes itself with the text it shows", () => {
-  assert.ok(pages.length >= 6, `expected the app's pages, got ${pages.length}`);
+  assert.ok(pages.length >= 5, `expected the app's pages, got ${pages.length}`);
   const seen = new Map<string, string>();
   for (const f of pages) {
     const rel = relative(ROOT, f);

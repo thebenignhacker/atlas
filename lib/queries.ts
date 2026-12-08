@@ -1,10 +1,10 @@
 import "server-only";
 import { getReadDb, getMeta } from "@/lib/db";
 import { computeSignals, refreshSignals } from "@/lib/signals";
-import { loadPublicSnapshot, loadOwnerSnapshot } from "@/lib/snapshot";
+import { loadPublicSnapshot } from "@/lib/snapshot";
 import { getLatestOutput } from "@/lib/ai/cache";
 import type { RepoSummaryRecord } from "@/lib/ai/summary-presentation";
-import { isPublicMode, isOwnerMode } from "@/lib/mode";
+import { isPublicMode } from "@/lib/mode";
 import type { ResolvedMode } from "@/lib/mode";
 import { getCards, getSessions as getSessionsFromDb } from "@/lib/context/store";
 import { getMetrics } from "@/lib/context/metrics";
@@ -37,7 +37,7 @@ export interface RepoWithSignals extends Repo {
 }
 
 // Re-exported for the few non-page importers that still check the env mode.
-export { isPublicMode, isOwnerMode };
+export { isPublicMode };
 
 export interface AtlasStats {
   lastScanAt: string | null;
@@ -52,17 +52,15 @@ export interface AtlasStats {
 }
 
 /**
- * Every query takes an explicit, already-RESOLVED mode (from getRequestMode()) as
- * its FIRST argument. Owner data is returned ONLY for mode === "owner". This is
- * the hard boundary: threading the mode as a required argument means a page
- * physically cannot read private data without first resolving it (and the
- * resolver only returns "owner" for a verified session). "public" → sanitized
- * snapshot; "local" → SQLite DB.
+ * Every query takes an explicit mode (from atlasMode()) as its FIRST argument.
+ * There are two: "public" reads the sanitized published snapshot; "local" reads
+ * the SQLite DB on the machine the site runs on. Threading the mode as a
+ * required argument means a page cannot read the local store without naming
+ * the local mode, and every value but "local" resolves to "public".
  */
 
 export function getStats(mode: ResolvedMode): AtlasStats {
   if (mode === "public") return loadPublicSnapshot().stats;
-  if (mode === "owner") return loadOwnerSnapshot().stats;
   const db = getReadDb();
   try {
     const repos = getRepos("local");
@@ -91,7 +89,6 @@ let repoCache: RepoWithSignals[] | null = null;
 export function getRepos(mode: ResolvedMode): RepoWithSignals[] {
   // Snapshot signals were measured at build time; re-measure against now.
   if (mode === "public") return refreshSignals(loadPublicSnapshot().repos);
-  if (mode === "owner") return refreshSignals(loadOwnerSnapshot().repos);
   if (repoCache) return repoCache;
   const db = getReadDb();
   try {
@@ -126,7 +123,7 @@ export function getRepo(mode: ResolvedMode, slug: string): RepoWithSignals | nul
  */
 export function getRepoSummary(mode: ResolvedMode, slug: string): RepoSummaryRecord | null {
   if (mode !== "local") {
-    const snap = mode === "public" ? loadPublicSnapshot() : loadOwnerSnapshot();
+    const snap = loadPublicSnapshot();
     const text = snap.summaries[slug];
     if (text === undefined) return null;
     return { text, generatedAt: snap.summaryDates?.[slug] ?? null };
@@ -138,7 +135,6 @@ export function getRepoSummary(mode: ResolvedMode, slug: string): RepoSummaryRec
 /** Decision-log cards. Owner-only: the public mode always sees an empty list. */
 export function getDecisions(mode: ResolvedMode): Decision[] {
   if (mode === "public") return []; // decisions are never exposed publicly
-  if (mode === "owner") return loadOwnerSnapshot().decisions ?? [];
   const db = getReadDb();
   try {
     return db
@@ -157,7 +153,6 @@ export function getDecisions(mode: ResolvedMode): Decision[] {
  */
 export function getDecisionSkips(mode: ResolvedMode): DecisionSkip[] {
   if (mode === "public") return [];
-  if (mode === "owner") return loadOwnerSnapshot().decisionSkips ?? [];
   const db = getReadDb();
   try {
     return db
@@ -179,15 +174,6 @@ export interface TodoFilters {
 
 export function getTodos(mode: ResolvedMode, filters: TodoFilters = {}): Todo[] {
   if (mode === "public") return []; // todos are never exposed publicly
-  if (mode === "owner") {
-    return loadOwnerSnapshot().todos.filter(
-      (t) =>
-        (!filters.priority || t.priority === filters.priority) &&
-        (!filters.status || t.status === filters.status) &&
-        (!filters.repoSlug || t.repoSlug === filters.repoSlug) &&
-        (!filters.kind || t.kind === filters.kind)
-    );
-  }
   const db = getReadDb();
   try {
     const where: string[] = [];
@@ -220,7 +206,6 @@ export function getTodos(mode: ResolvedMode, filters: TodoFilters = {}): Todo[] 
 
 export function getActivity(mode: ResolvedMode, limit = 300): ActivityEvent[] {
   if (mode === "public") return loadPublicSnapshot().activity.slice(0, limit);
-  if (mode === "owner") return loadOwnerSnapshot().activity.slice(0, limit);
   const db = getReadDb();
   try {
     return db
@@ -238,10 +223,6 @@ export function getActivity(mode: ResolvedMode, limit = 300): ActivityEvent[] {
 export function getContextCards(mode: ResolvedMode, project?: string): ContextCard[] {
   if (mode === "public")
     return (loadPublicSnapshot().contextCards ?? []).filter(
-      (c) => !project || c.project === project
-    );
-  if (mode === "owner")
-    return (loadOwnerSnapshot().contextCards ?? []).filter(
       (c) => !project || c.project === project
     );
   const db = getReadDb();
@@ -263,7 +244,6 @@ const EMPTY_METRICS: ContextMetrics = {
 
 export function getContextMetrics(mode: ResolvedMode): ContextMetrics {
   if (mode === "public") return loadPublicSnapshot().contextMetrics ?? EMPTY_METRICS;
-  if (mode === "owner") return loadOwnerSnapshot().contextMetrics ?? EMPTY_METRICS;
   const db = getReadDb();
   try {
     return getMetrics(db);
@@ -275,11 +255,10 @@ export function getContextMetrics(mode: ResolvedMode): ContextMetrics {
 /**
  * Claude session registry. Never written to the public snapshot (they carry
  * harness ids and internal repo/branch state), so public requests see an empty
- * list. Owner requests get them from the owner snapshot.
+ * list. Local mode reads them from the store.
  */
 export function getSessions(mode: ResolvedMode): Session[] {
   if (mode === "public") return [];
-  if (mode === "owner") return loadOwnerSnapshot().sessions ?? [];
   const db = getReadDb();
   try {
     return getSessionsFromDb(db);
@@ -295,7 +274,6 @@ export function getSessions(mode: ResolvedMode): Session[] {
  */
 export function getSessionBoard(mode: ResolvedMode): SessionBoard | null {
   if (mode === "public") return null;
-  if (mode === "owner") return loadOwnerSnapshot().sessionBoard ?? null;
   const db = getReadDb();
   try {
     const raw = getMeta(db, "sessionBoard");
@@ -319,10 +297,6 @@ export function getActivityForRepo(
     return loadPublicSnapshot()
       .activity.filter((e) => e.repoSlug === slug)
       .slice(0, limit);
-  if (mode === "owner")
-    return loadOwnerSnapshot()
-      .activity.filter((e) => e.repoSlug === slug)
-      .slice(0, limit);
   const db = getReadDb();
   try {
     return db
@@ -335,11 +309,10 @@ export function getActivityForRepo(
 
 /**
  * Claude Code feature-usage rollup. Public requests get the sanitized aggregate;
- * owner/local get the full rollup with real project names and the recent timeline.
+ * local gets the full rollup with real project names and the recent timeline.
  */
 export function getUsage(mode: ResolvedMode): UsageRollup {
   if (mode === "public") return loadPublicSnapshot().usage ?? EMPTY_USAGE;
-  if (mode === "owner") return loadOwnerSnapshot().usage ?? EMPTY_USAGE;
   const db = getReadDb();
   try {
     const cfg = loadConfig().publicUsageProjects;
@@ -356,12 +329,11 @@ export function getUsage(mode: ResolvedMode): UsageRollup {
 
 /**
  * Token, cost and carried-context analytics. Owner-only end to end: the public
- * mode gets the empty rollup and no table is read; owner reads the owner
- * snapshot's section; local computes it from the mined rows.
+ * mode gets the empty rollup and no table is read; local computes it from the
+ * mined rows.
  */
 export function getTokens(mode: ResolvedMode): TokenRollup {
   if (mode === "public") return EMPTY_TOKENS;
-  if (mode === "owner") return loadOwnerSnapshot().tokens ?? EMPTY_TOKENS;
   const db = getReadDb();
   try {
     return rollupTokens(getUsageRequests(db), getUsageCarry(db), {
@@ -385,7 +357,7 @@ export function getTokens(mode: ResolvedMode): TokenRollup {
  * falling back to the value that caused the defect.
  */
 export function getUsageScannedAt(mode: ResolvedMode): string | null {
-  if (mode === "public" || mode === "owner")
+  if (mode === "public")
     return getFreshness(mode, "usage")?.collectedAt ?? null;
   const db = getReadDb();
   try {
@@ -408,7 +380,6 @@ export function getFreshness(
   section: string
 ): SectionFreshness | null {
   if (mode === "public") return loadPublicSnapshot().freshness?.[section] ?? null;
-  if (mode === "owner") return loadOwnerSnapshot().freshness?.[section] ?? null;
   const db = getReadDb();
   try {
     return (
@@ -426,6 +397,5 @@ export function getFreshness(
  */
 export function getArtifactBuiltAt(mode: ResolvedMode): string | null {
   if (mode === "public") return loadPublicSnapshot().generatedAt ?? null;
-  if (mode === "owner") return loadOwnerSnapshot().generatedAt ?? null;
   return null;
 }

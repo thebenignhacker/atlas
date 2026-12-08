@@ -71,7 +71,7 @@ test("the root layout sets the title template and a default without an em dash",
 });
 
 test("every page and the not-found page has its own tab title", () => {
-  assert.ok(routeFiles.length >= 7, `expected the app's pages, got ${routeFiles.length}`);
+  assert.ok(routeFiles.length >= 6, `expected the app's pages, got ${routeFiles.length}`);
   const titles = new Map<string, string>();
   for (const f of routeFiles) {
     const rel = relative(ROOT, f);

@@ -1,6 +1,6 @@
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { atlasMode, isSnapshotMode, isPublicMode, isOwnerMode } from "@/lib/mode";
+import { atlasMode, isSnapshotMode, isPublicMode } from "@/lib/mode";
 
 /**
  * atlasMode() must default to the LEAST privileged mode.
@@ -36,9 +36,17 @@ describe("atlasMode privilege default", () => {
   });
 
   test("every recognised mode still round-trips", () => {
-    for (const mode of ["local", "public", "owner", "unified"] as const) {
+    for (const mode of ["local", "public"] as const) {
       process.env.ATLAS_MODE = mode;
       assert.equal(atlasMode(), mode);
+    }
+  });
+
+  test("owner, unified, an unset and an unknown value each give public", () => {
+    for (const value of ["owner", "unified", undefined, "no-such-mode"]) {
+      if (value === undefined) delete process.env.ATLAS_MODE;
+      else process.env.ATLAS_MODE = value;
+      assert.equal(atlasMode(), "public", `ATLAS_MODE=${String(value)} must give public`);
     }
   });
 
@@ -51,7 +59,6 @@ describe("atlasMode privilege default", () => {
   test("the derived helpers agree with the default", () => {
     delete process.env.ATLAS_MODE;
     assert.equal(isPublicMode(), true, "unset must read the sanitized snapshot");
-    assert.equal(isOwnerMode(), false, "unset must never resolve to owner");
     assert.equal(isSnapshotMode(), true, "unset must not touch the SQLite DB");
   });
 });

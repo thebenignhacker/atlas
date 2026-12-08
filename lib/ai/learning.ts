@@ -1,7 +1,6 @@
 import "server-only";
 import { getDb } from "@/lib/db";
-import { isOwnerMode, type ResolvedMode } from "@/lib/mode";
-import { loadOwnerSnapshot } from "@/lib/snapshot";
+import type { ResolvedMode } from "@/lib/mode";
 
 export interface FeedbackInput {
   entityType: string;
@@ -39,7 +38,6 @@ export interface LearnedItem {
 }
 
 export function getFeedback(limit = 200, mode?: ResolvedMode): LearnedItem[] {
-  if (mode ? mode === "owner" : isOwnerMode()) return loadOwnerSnapshot().feedback.slice(0, limit);
   return getDb()
     .prepare(
       "SELECT field, aiValue, correctedValue, note, entityId, createdAt FROM feedback ORDER BY createdAt DESC LIMIT ?"

@@ -8,15 +8,13 @@ import {
   LayoutGrid,
   ShieldCheck,
   Zap,
-  LogIn,
-  LogOut,
 } from "lucide-react";
 
 const NAV = [
-  { href: "/", label: "Portfolio", icon: LayoutGrid, ownerOnly: false },
-  { href: "/context", label: "Context", icon: ShieldCheck, ownerOnly: false },
-  { href: "/usage", label: "Usage", icon: Zap, ownerOnly: false },
-  { href: "/activity", label: "Activity", icon: Activity, ownerOnly: false },
+  { href: "/", label: "Portfolio", icon: LayoutGrid },
+  { href: "/context", label: "Context", icon: ShieldCheck },
+  { href: "/usage", label: "Usage", icon: Zap },
+  { href: "/activity", label: "Activity", icon: Activity },
 ];
 
 // Below md the rail stacks each icon over its label. The label was hidden
@@ -26,26 +24,9 @@ const ITEM =
   "flex flex-col items-center justify-center gap-1 rounded-lg px-0.5 py-1.5 text-sm font-medium md:flex-row md:justify-start md:gap-2.5 md:px-3 md:py-2";
 const LABEL = "max-w-full text-center text-[10px] leading-3 md:text-left md:text-sm md:leading-5";
 
-/**
- * `mode` is the data mode the request reads; `signedIn` is whether it carries a
- * verified owner session. They differ in a standalone owner deployment, whose
- * mode is "owner" on /login as well, where the visitor has no session. Where
- * sign-in exists (`authEnabled`), the session decides the sign-out control, the
- * signed-in label and the owner-only items: a signed-out visitor sees the items
- * a unified deployment shows its public view.
- */
-export function Sidebar({
-  mode = "local",
-  authEnabled = false,
-  signedIn = false,
-}: {
-  mode?: "local" | "public" | "owner";
-  authEnabled?: boolean;
-  signedIn?: boolean;
-}) {
+/** `mode` is the data mode the site reads: the published file or the local store. */
+export function Sidebar({ mode = "local" }: { mode?: "local" | "public" }) {
   const pathname = usePathname();
-  const ownerNav = mode !== "public" && (!authEnabled || signedIn);
-  const nav = ownerNav ? NAV : NAV.filter((n) => !n.ownerOnly);
 
   // The rail is fixed to the viewport, so it scrolls when its items are taller
   // than the screen. Below md it hides the scrollbar: a scrollbar that takes
@@ -66,7 +47,7 @@ export function Sidebar({
       </Link>
 
       <nav className="mt-1 flex flex-1 flex-col items-stretch gap-1 md:mt-0 md:gap-0.5 md:px-3">
-        {nav.map(({ href, label, icon: Icon }) => {
+        {NAV.map(({ href, label, icon: Icon }) => {
           const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
           return (
             <Link
@@ -93,32 +74,6 @@ export function Sidebar({
         })}
       </nav>
 
-      {authEnabled && (
-        <div className="px-0 pb-1 md:px-3">
-          {signedIn ? (
-            <form action="/api/logout" method="POST">
-              <button
-                type="submit"
-                title="Sign out"
-                className={`${ITEM} w-full text-muted transition-colors hover:bg-surface-2/60 hover:text-text`}
-              >
-                <LogOut className="h-4.5 w-4.5 shrink-0 text-faint" strokeWidth={2} />
-                <span className={LABEL}>Sign out</span>
-              </button>
-            </form>
-          ) : (
-            <Link
-              href="/login"
-              title="Owner login"
-              className={`${ITEM} text-muted transition-colors hover:bg-surface-2/60 hover:text-text`}
-            >
-              <LogIn className="h-4.5 w-4.5 shrink-0 text-faint" strokeWidth={2} />
-              <span className={LABEL}>Owner login</span>
-            </Link>
-          )}
-        </div>
-      )}
-
       <div className="hidden px-6 py-5 text-[11px] leading-relaxed text-faint md:block">
         {mode === "public" ? (
           <a
@@ -129,15 +84,6 @@ export function Sidebar({
           >
             public demo · built with Atlas
           </a>
-        ) : mode === "owner" ? (
-          signedIn ? (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-fresh" />
-              owner view · signed in
-            </span>
-          ) : (
-            "owner view · signed out"
-          )
         ) : (
           "local-first · your data stays here"
         )}
