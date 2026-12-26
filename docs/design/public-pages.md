@@ -11,20 +11,28 @@ No browser was used, so "first" below means the order of the text in the served 
 measured screen. Every number comes from one of the three. A number that depends on the day
 of the visit says so.
 
-**The file does not show two rules of the build.** The file was built on 2026-08-28,
-120 days before the day of reading. The build on main publishes one row per repository
-and writes null in `repos[].branch` (`lib/snapshot.ts`). The file holds 53 rows for 40
-distinct pairs of `repos[].owner` and `repos[].repoName`, and a value in `repos[].branch` on
-all 53 rows. The numbers in this plan are the file's. A rebuilt file changes them: the plan's
-test then names any field that came or went, and the counts have to be read again.
+**The file is older than three things the build does.** The file was built on 2026-08-28,
+120 days before the day of reading. The build on main publishes one row per repository,
+writes null in `repos[].branch`, and writes `summaryDates{}`, the date of each summary that
+has one (`lib/snapshot.ts`). The file holds 53 rows for 40 distinct pairs of `repos[].owner`
+and `repos[].repoName`, a value in `repos[].branch` on all 53 rows, and no `summaryDates`.
+The numbers in this plan are the file's. A rebuilt file changes them, and the counts then
+have to be read again. It does not change the list of fields, which is the build's.
 
 **How it is checked.** `test/docs/public-pages-plan.test.ts` holds the inventory to the tree:
 every page named here is a page under `app/`, every page under `app/` has a row here, every
-snapshot field named here is in the file, every field of the file has a row here, and every
-file named by its path exists. A page is written by its address (`/repo/[slug]`), a field by
-its path from the top of the file, where `[]` is "each item of this array" and `{}` is "each
-key of this map". The reserved-word check in `test/content/internal-words.test.ts` reads this
-file like every other tracked file.
+snapshot field named here is a field the build on main writes, every field the build writes
+has a row here, and every file named by its path exists. The test reads the build's fields
+from a file it builds itself out of invented rows, not from `public-snapshot.json`: that file
+is data, and rebuilding it must not fail a test of this plan. The test reads
+`public-snapshot.json` as well and prints the rows it does not hold and the fields it holds
+that have no row; on the day of reading the first list was `summaryDates{}` and the second
+was empty. Two statements about the pages are read out of their code by the same test: the
+column "File unreadable" of the page table, and the paragraph on the menu's current item. A
+page is written by its address (`/repo/[slug]`), a field by its path from the top of the
+file, where `[]` is "each item of this array" and `{}` is "each key of this map". The
+reserved-word check in `test/content/internal-words.test.ts` reads this file like every other
+tracked file.
 
 **Not in this plan.** Any page that shows work in progress live. Such a view, if there is one,
 is its own page somewhere else, and the menu has room for one link out to it.
@@ -34,24 +42,28 @@ is its own page somewhere else, and the menu has room for one link out to it.
 ### Pages
 
 The site has five pages and one page for an unknown address. The readers in the third column
-are the four of the Audiences section. The last column points into the numbered list under
-"What a page says that the file does not hold".
+are the four of the Audiences section. "File unreadable" names the file whose words the
+reader sees when `public-snapshot.json` is absent, is not JSON or has another shape, as the
+page's own code decides it. The last column points into the numbered list under "What a page
+says that the file does not hold".
 
-| Address | File | Reader | What the served HTML puts first | Says more |
-|---|---|---|---|---|
-| `/` | `app/page.tsx` | newcomer, developer, publisher | The title "Portfolio", a subtitle, the line "data through 4mo ago (2026-08-27) · built 4mo ago (2026-08-28)", the sample notice, three figures (53 Repos, 53 Public, 3 Need attention), the filters | 1, 6, 7 |
-| `/repo/[slug]` | `app/repo/[slug]/page.tsx` | developer | A link back, the repository's name, its group, a link to its source, its description, eight facts, the recent commits. No date of the data and no sample notice | 3, 4 |
-| `/activity` | `app/activity/page.tsx` | publisher; newcomer in part | The title, a subtitle, the data line, the sample notice, a repository filter, the count "0 commits in the last 13 weeks" | 1, 5, 8 |
-| `/context` | `app/context/page.tsx` | newcomer in part; agent through the file | The title, a subtitle, the data line, the sample notice, the figure "1 stale fact flagged" | 1, 2, 8 |
-| `/usage` | `app/usage/page.tsx` | no reader | The title, a subtitle, the data line, the sample notice, six figures | 8, 9 |
-| any unknown address | `app/not-found.tsx` | whoever follows a dead link | "Page not found", one sentence, a link to the home page | 10 |
+| Address | File | Reader | What the served HTML puts first | File unreadable | Says more |
+|---|---|---|---|---|---|
+| `/` | `app/page.tsx` | newcomer, developer, publisher | The title "Portfolio", a subtitle, the line "data through 4mo ago (2026-08-27) · built 4mo ago (2026-08-28)", the sample notice, three figures (53 Repos, 53 Public, 3 Need attention), the filters | `components/EmptyState.tsx` | 1, 6, 7, 11 |
+| `/repo/[slug]` | `app/repo/[slug]/page.tsx` | developer | A link back, the repository's name, its group, a link to its source, its description, eight facts, the recent commits. No date of the data and no sample notice | `app/not-found.tsx` | 3, 4, 11 |
+| `/activity` | `app/activity/page.tsx` | publisher; newcomer in part | The title, a subtitle, the data line, the sample notice, a repository filter, the count "0 commits in the last 13 weeks" | `components/EmptyState.tsx` | 1, 5, 8, 11 |
+| `/context` | `app/context/page.tsx` | newcomer in part; agent through the file | The title, a subtitle, the data line, the sample notice, the figure "1 stale fact flagged" | `components/EmptyState.tsx` | 1, 2, 8, 11 |
+| `/usage` | `app/usage/page.tsx` | no reader | The title, a subtitle, the data line, the sample notice, six figures | `components/EmptyState.tsx` | 8, 9, 11 |
+| any unknown address | `app/not-found.tsx` | whoever follows a dead link | "Page not found", one sentence, a link to the home page | does not read the file | 10 |
 
 ### Snapshot fields
 
-The file has 9 top-level keys and 116 fields. "Shown on" names the pages that print the
-field or act on it. "no page" means no page does. "no reader" means none of the four readers
-is served by it as it stands in the file. A field marked "agent" alone answers that
-reader's question and no other reader's.
+The file has 9 top-level keys and 116 fields. The build on main writes a tenth key,
+`summaryDates`, so the table has 117 rows: one for each field the build writes. "Shown on"
+names the pages that print the field or act on it, from the file as it stands. "no page"
+means none does; where the code would print a value that the file does not hold, the note
+says so. "no reader" means none of the four readers is served by it as it stands in the file.
+A field marked "agent" alone answers that reader's question and no other reader's.
 
 | Field | Shown on | Reader | Note |
 |---|---|---|---|
@@ -102,7 +114,8 @@ reader's question and no other reader's.
 | `activity[].ts` | `/activity`, `/repo/[slug]` | developer, agent | Shown as an age |
 | `activity[].meta` | no page | no reader | A string that holds JSON |
 | `activity[].scannedAt` | no page | no reader | One value on every row |
-| `summaries{}` | no page | no reader | 1 entry. A summary is shown only with its date (`lib/ai/summary-presentation.ts`) and the file holds no date |
+| `summaries{}` | no page | no reader | 1 entry. `/repo/[slug]` shows a summary only with its date (`lib/ai/summary-presentation.ts`), and the file holds no date |
+| `summaryDates{}` | no page | no reader | Not in the file: the build on main writes it (`lib/snapshot.ts`), and the file was built before it did. Where it holds the date of a summary, `/repo/[slug]` shows that summary under "AI-generated" and the date |
 | `contextCards[].id` | `/context` | agent | Printed inside a re-verify command |
 | `contextCards[].project` | `/context` | newcomer, agent | Text, not a link |
 | `contextCards[].repoSlug` | no page | no reader | null on the one card |
@@ -172,15 +185,15 @@ reader's question and no other reader's.
 | `freshness{}.count` | no page | agent |  |
 | `freshness{}.note` | `/`, `/activity`, `/context`, `/usage` | publisher | null in all four sections; shown only in a hover title |
 
-Of the 116 fields, 69 have no reader and 44 are shown on no page. The
+Of the file's 116 fields, 69 have no reader and 44 are shown on no page. The row of
+`summaryDates{}` is the 117th, for a field the file does not hold. The
 27 fields under `usage` have no reader because their page has none. The map
 `freshness` has four keys, one per section: `freshness.repos`, `freshness.activity`,
 `freshness.context` and `freshness.usage`. The map `summaries` is keyed by `repos[].slug`.
 The 833 rows of `activity` run from 2026-07-15 to 2026-08-27 (UTC days).
 
-Keys the loader allows that the file on main does not hold: `summaryDates`.
-
-`lib/public-artefact.ts` checks the nine keys and their kinds and nothing below them, so this
+`lib/public-artefact.ts` checks the top-level keys and their kinds and nothing below them:
+nine keys it requires, and `summaryDates`, which it takes when the file carries it. So this
 table, not the loader, is the only list of the fields.
 
 ### What a page says that the file does not hold
@@ -224,13 +237,18 @@ table, not the loader, is the only list of the fields.
     served with the not-found page and, by `lib/repo-metadata.ts`, with the page of a
     repository whose row has no description (1 row). The pages read one published file; the
     sentence describes the command-line side.
-11. **"No data yet".** When the file cannot be read, every page shows
-    `components/EmptyState.tsx`: "Atlas hasn't scanned your workspace", with the commands
-    `npm run setup-db` and `npm run scan`. Neither writes the file; `npm run snapshot` does.
+11. **"No data yet" and "Page not found".** When the file cannot be read, `/`, `/activity`,
+    `/context` and `/usage` show `components/EmptyState.tsx`: "Atlas hasn't scanned your
+    workspace", with the commands `npm run setup-db` and `npm run scan`. Neither writes the
+    file; `npm run snapshot` does. `/repo/[slug]` shows the not-found page instead
+    (`app/not-found.tsx`): "This page or repository does not exist in this portfolio", said
+    of a repository the code could not look up.
 
 ### What the file holds that no page says
 
 - `summaries{}` holds one summary. No page shows it, because the file holds no date for it.
+  A rebuilt file carries `summaryDates{}`, and `/repo/[slug]` then shows each summary that
+  has a date.
 - `repos[].isArchived` is 1 on one row. The home page files that row under "Archived"; the
   repository's own page does not say it.
 - `repos[].pushedAt` is the one date in a row that comes from the source host. No page shows
@@ -276,8 +294,9 @@ cut in two is missed.
 **The publisher.** The README's "Public demo" steps and `docs/testing/release-smoke.md` are
 written for the person who runs `npm run snapshot` and commits the file. They arrive asking:
 what exactly is public now, and is it current? On the first screen they must have the date of
-the data, the date of the build and the counts. Nothing on the pages turns this reader away:
-the pages were written for them, and every section header answers the question.
+the data, the date of the build and the counts. Nothing on the four menu pages turns this
+reader away: those pages were written for them, and the header of each answers the question.
+`/repo/[slug]` has no such header.
 
 ### First screen, reader by reader
 
@@ -299,8 +318,10 @@ the pages were written for them, and every section header answers the question.
 
 ### The agent reader: what is offered by program
 
-Today, from a served page: HTML made on the server for every page, with one `h1`, a title and
-a description of its own, and the menu in one `nav` element. The home page's HTML links 13 of
+Today, from a served page: HTML made on the server for each of the five pages, with one `h1`,
+a title of its own, and the menu in one `nav` element. The four menu pages have a description
+of their own, and so has the page of a repository whose row has one; the others are served
+the site's (item 10 above). The home page's HTML links 13 of
 the 53 repository pages: the two most recently active groups are open, twelve cards at most
 each, and the rest sits behind "Show more" and a closed "Archived" section. The other slugs
 are only in the page data written for the browser. Ages are relative text; the exact instants
@@ -328,8 +349,17 @@ How a reader gets to each page today. The menu is `components/Sidebar.tsx`. From
 a 15rem column: the mark and the word "Atlas", four items with icon and label, and at the
 foot the link "public demo · built with Atlas" to the repository. Below 768 px it is a 4rem
 rail: the mark without the word, the four items as an icon over a 10 px label, and no foot,
-so no link on a narrow screen says what the site is. The current item is marked by colour
-only. No page has a contents list.
+so no link on a narrow screen says what the site is. No page has a contents list.
+
+**The current item.** `components/Sidebar.tsx` gives the current item three colours at every
+width: a background (`bg-surface-2`), the colour of its label (`text-text`) and the colour of
+its icon (`text-clay`). It also draws a bar at the item's left edge, 3 px wide and 1.25rem
+high, with the classes
+`absolute left-0 top-1/2 hidden h-5 w-[3px] -translate-y-1/2 rounded-full bg-clay md:block`:
+hidden below 768 px, drawn from 768 px. So on the narrow rail the current item differs from
+the others by colour alone, and on the wide menu by colour and the bar. The menu sets no
+`aria-current`. "Portfolio" is current only at `/`, and each other item where the address
+begins with its own, so on `/repo/[slug]` no item is current.
 
 | Page | Menu, wide | Menu, narrow | From the home page | Contents list | Related pages |
 |---|---|---|---|---|---|
@@ -357,7 +387,7 @@ Rules that a test can hold. "Today" is measured from `app/` and `components/`.
 | Every control shows keyboard focus with a 2 px outline, never by a colour change alone | The search box and the selects remove the outline and change their border colour | A render test finds the outline class on every input, select, button and link |
 | The current page's menu item carries `aria-current="page"` | The served home page holds no `aria-current` | The menu test of `test/content/nav-labels.test.ts`, extended |
 | A header that opens and closes a section carries `aria-expanded`; a switch carries `aria-pressed` | The "At a glance" button and the two switches do; the group headers and the "Archived" header in `components/PortfolioView.tsx` do not | A render test |
-| Each page has four data states, each with its own words: filled, empty, old, unreadable | Old is the sample notice, in one wording for four pages. Unreadable shows `components/EmptyState.tsx`, which names two commands that do not write the file | A test per page and state, with the clock passed in |
+| Each page has four data states, each with its own words: filled, empty, old, unreadable | Old is the sample notice, in one wording for four pages. Unreadable shows `components/EmptyState.tsx` on four pages, which names two commands that do not write the file, and the not-found page on `/repo/[slug]` | A test per page and state, with the clock passed in |
 | A date that a judgement rests on is written as a date; its age may follow it | `/repo/[slug]` gives ages only | A render test with a fixed clock |
 | Movement stops under `prefers-reduced-motion: reduce` | `app/globals.css` holds no such rule; cards fade in and lift on hover | A test reads the rule out of the style sheet |
 
@@ -421,13 +451,14 @@ Smallest first. Each is one task, and each names its proof.
    without a class that hides it on a narrow screen.
 5. **Ways between pages.** A repository's name on `/activity`, and a card's project on
    `/context` where `contextCards[].repoSlug` is set, link to the repository's page; that
-   page links to its events on `/activity`; the menu marks the current page; an unknown
-   repository address is served with the menu in its HTML. Proof: a render test per link, and
-   a check of the served body for the unknown address.
+   page links to its events on `/activity`; the menu's current item carries
+   `aria-current="page"`; an unknown repository address is served with the menu in its HTML.
+   Proof: a render test per link, and a check of the served body for the unknown address.
 6. **Notices that fit their page.** The sample notice names what its own page shows;
    `/activity` counts its 13 weeks back from the newest event when the file is old, and says
-   so; the unreadable state names the command that writes the file. Proof: unit tests with
-   the clock passed in.
+   so; the unreadable state names the command that writes the file, and `/repo/[slug]` shows
+   that state, not "Page not found", when the file cannot be read. Proof: unit tests with
+   the clock passed in, and a test of each page with no file to read.
 7. **One spelling for each term.** The table above. Proof: a scan of the pages' strings, read
    the way `test/content/em-dash.test.ts` reads them, fails on a word in the "Not" column.
 8. **The type scale and the contrast rule.** Proof: the two tests named in the table.
@@ -444,5 +475,5 @@ Smallest first. Each is one task, and each names its proof.
 
 Four things wait on the owner, and are not slices: whether `/usage` stays, since it has no
 reader; whether `/context` stays a page or becomes part of the explanation of the site;
-slice 11; and a rebuild of the file, which does not show two rules of the build and whose
-numbers this plan carries.
+slice 11; and a rebuild of the file, which is older than three things the build does and
+whose numbers this plan carries.

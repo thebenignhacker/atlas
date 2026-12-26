@@ -4,8 +4,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
+import { mergeConfig } from "@/lib/config";
 import { checkPublicArtefact } from "@/lib/public-artefact";
+import { generatePublicSnapshot } from "@/lib/snapshot";
 import { GIT_ENV } from "../git/env";
+import { FIXTURE_CONFIG, PUBLISHED, fillStore } from "../publish/fixture";
 
 /**
  * docs/design/public-pages.md is a plan made from an inventory, so the
@@ -13,9 +17,17 @@ import { GIT_ENV } from "../git/env";
  *
  *  - every page the plan names is a page under app/, and every page under
  *    app/ (each page.tsx and not-found.tsx) has a row in the plan's page table;
- *  - every snapshot field the plan names is in public-snapshot.json, and every
- *    field of that file has a row in the plan's field table;
- *  - every file the plan names by its path exists.
+ *  - every snapshot field the plan names is a field the build on main writes,
+ *    and every field that build writes has a row in the plan's field table;
+ *  - every file the plan names by its path exists;
+ *  - what the plan says a page shows when the file cannot be read, and what it
+ *    says marks the menu's current item, are read out of the code.
+ *
+ * "A field the build on main writes" is read from a file this test builds
+ * with generatePublicSnapshot from a store of invented rows. No assertion
+ * depends on what public-snapshot.json holds on the day: the file is data, a
+ * rebuild replaces it, and a rebuild must not turn this test red. The test
+ * reads the file and prints how it differs from the plan's table.
  *
  * How the plan writes a name, all in code spans:
  *  - a page by its address, with a leading slash: `/repo/[slug]`. A query or a
@@ -34,7 +46,9 @@ const PLAN = "docs/design/public-pages.md";
 const PAGES_HEADING = "### Pages";
 const FIELDS_HEADING = "### Snapshot fields";
 const READERS_HEADING = "### First screen, reader by reader";
-const ALLOWED_LABEL = "Keys the loader allows that the file on main does not hold:";
+const UNREADABLE_COLUMN = "File unreadable";
+const CURRENT_LABEL = "**The current item.**";
+const MENU = "components/Sidebar.tsx";
 const NONE_TODAY = "none today";
 const TREE_DIRS = ["app", "bin", "components", "docs", "lib", "scripts", "test"];
 
@@ -71,6 +85,12 @@ function tableRows(text: string): string[][] {
     rows.push(cells);
   }
   return rows;
+}
+
+/** The header cells of the first table in `text`. */
+function tableHeader(text: string): string[] {
+  const line = text.split("\n").find((l) => l.startsWith("|"));
+  return line ? line.replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim()) : [];
 }
 
 function codeSpans(text: string): string[] {
@@ -202,68 +222,210 @@ function describes(planTokens: string[], node: string[]): boolean {
   return planTokens.every((t, i) => (t === ANY_KEY ? node[i] !== EACH : t === node[i]));
 }
 
-/** A node of the file written as the plan would write it. */
+/** A node of the file, or a field path of the plan, written as the plan writes it. */
 const written = (node: string[]): string =>
-  node.reduce((s, t) => (t === EACH ? s + EACH : s === "" ? t : s + "." + t), "");
+  node.reduce((s, t) => (t === EACH || t === ANY_KEY ? s + t : s === "" ? t : s + "." + t), "");
 
-/** What is wrong between the plan's snapshot fields and the parsed file. */
-function fieldProblems(plan: string, snapshot: Json): string[] {
+/** The field paths of the plan's field table as tokens, and what is wrong with the rows themselves. */
+function fieldRows(plan: string): { rows: string[][]; names: Set<string>; problems: string[] } {
   const problems: string[] = [];
-  if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return ["the file is not a JSON object"];
-  const shape = shapeOf(snapshot);
-  const topLevel = new Set(Object.keys(snapshot));
-  const exists = (t: string[]) => t.length > 0 && shape.nodes.some((n) => describes(t, n));
-
-  const rows = tableRows(sectionOf(plan, FIELDS_HEADING));
-  if (rows.length === 0) problems.push(`the plan has no table under "${FIELDS_HEADING}"`);
-  const inTable: string[][] = [];
-  const seen = new Set<string>();
-  for (const cells of rows) {
+  const rows: string[][] = [];
+  const names = new Set<string>();
+  const cellsOf = tableRows(sectionOf(plan, FIELDS_HEADING));
+  if (cellsOf.length === 0) problems.push(`the plan has no table under "${FIELDS_HEADING}"`);
+  for (const cells of cellsOf) {
     const field = firstSpan(cells[0]);
     if (!field || !FIELD_PATH.test(field)) {
       problems.push(`a field row names no field path: ${cells.join(" | ").slice(0, 80)}`);
       continue;
     }
-    if (seen.has(field)) problems.push(`the field table names ${field} twice`);
-    seen.add(field);
-    const t = tokens(field);
-    if (!exists(t)) problems.push(`the plan names the field ${field}, which the file does not hold`);
-    else inTable.push(t);
+    if (names.has(field)) problems.push(`the field table names ${field} twice`);
+    names.add(field);
+    rows.push(tokens(field));
+  }
+  return { rows, names, problems };
+}
+
+/**
+ * What is wrong between the plan's snapshot fields and `built`, a file the
+ * build writes: a field the plan names that the file does not hold, and a
+ * field of the file that has no row.
+ */
+function fieldProblems(plan: string, built: Json): string[] {
+  if (typeof built !== "object" || built === null || Array.isArray(built)) return ["the file is not a JSON object"];
+  const shape = shapeOf(built);
+  const topLevel = new Set(Object.keys(built));
+  const exists = (t: string[]) => t.length > 0 && shape.nodes.some((n) => describes(t, n));
+
+  const { rows, names, problems } = fieldRows(plan);
+  for (const t of rows) {
+    if (!exists(t)) problems.push(`the plan names the field ${written(t)}, which the build does not write`);
   }
   for (const leaf of shape.leaves) {
-    if (!inTable.some((t) => describes(t, leaf))) problems.push(`the plan's field table does not name ${written(leaf)}`);
+    if (!rows.some((t) => describes(t, leaf))) problems.push(`the plan's field table does not name ${written(leaf)}`);
   }
 
   // Anywhere else in the plan, a path that starts at a top-level key of the file is a field too.
   for (const span of codeSpans(plan)) {
-    if (!FIELD_PATH.test(span) || seen.has(span)) continue;
+    if (!FIELD_PATH.test(span) || names.has(span)) continue;
     const t = tokens(span);
-    if (topLevel.has(t[0]) && !exists(t)) problems.push(`the plan names the field ${span}, which the file does not hold`);
+    if (topLevel.has(t[0]) && !exists(t)) problems.push(`the plan names the field ${span}, which the build does not write`);
   }
   return problems;
 }
 
-/** The keys the plan lists as allowed by the loader and absent from the file. */
-function allowedAbsentKeys(plan: string): string[] {
-  const line = plan.split("\n").find((l) => l.includes(ALLOWED_LABEL));
-  return line ? codeSpans(line.slice(line.indexOf(ALLOWED_LABEL))) : [];
+/**
+ * How a file differs from the plan's field table: the rows it does not hold,
+ * and the fields it holds that have no row. A list or map the file leaves
+ * empty is not a field without a row when the table has rows under it. For
+ * public-snapshot.json this is printed and never asserted: a rebuild changes
+ * both lists.
+ */
+function fileDifference(plan: string, file: Json): { notHeld: string[]; withoutRow: string[] } {
+  const shape = shapeOf(file);
+  const { rows } = fieldRows(plan);
+  const hasRow = (leaf: string[]) =>
+    rows.some((t) => describes(t, leaf) || (t.length > leaf.length && describes(t.slice(0, leaf.length), leaf)));
+  return {
+    notHeld: rows.filter((t) => !shape.nodes.some((n) => describes(t, n))).map(written),
+    withoutRow: shape.leaves.filter((leaf) => !hasRow(leaf)).map(written),
+  };
 }
 
-/** Whether the loader takes a file that carries `key` at its top level. */
-function loaderAllows(snapshot: Json, key: string): boolean {
-  if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return false;
+/**
+ * A file as the build on main writes it, from a store of invented rows: the
+ * rows of test/publish/fixture.ts, one summary with its date, and six
+ * sessions of tool events that repeat one sequence (the build publishes a
+ * sequence seen in three), so that every list and every map the build fills
+ * has an entry and every field shows.
+ */
+function builtFile(): Json {
+  const db = new Database(":memory:");
   try {
-    checkPublicArtefact({ ...snapshot, [key]: {} });
-    return true;
-  } catch (e) {
-    return !(e instanceof Error && e.message.includes("does not carry"));
+    fillStore(db);
+    db.prepare(
+      "INSERT INTO ai_outputs (id, entityType, entityId, task, output, generatedAt) VALUES (?,?,?,?,?,?)"
+    ).run("summary-fixture-1", "repo", PUBLISHED.slug, "summary", "A lantern rota kept in order.", "2026-01-10T00:00:00.000Z");
+    const event = db.prepare(
+      "INSERT INTO tool_events (id, sessionId, ts, feature, category, project, howInvoked, paramKeys) VALUES (?,?,?,?,?,?,?,?)"
+    );
+    const steps = [
+      ["Edit", "file"],
+      ["Read", "file"],
+      ["mcp:playwright.browser_navigate", "mcp"],
+      ["Edit", "file"],
+    ];
+    for (const session of [1, 2, 3, 4, 5, 6]) {
+      steps.forEach(([feature, category], i) =>
+        event.run(
+          `fixture-${session}-${i}`,
+          `fixture-session-${session}`,
+          `2026-01-0${session}T09:0${i}:00Z`,
+          feature,
+          category,
+          "fixture-org",
+          "direct",
+          "[]"
+        )
+      );
+    }
+    const snap = generatePublicSnapshot({ db, config: mergeConfig(FIXTURE_CONFIG) });
+    return JSON.parse(JSON.stringify(snap)) as Json;
+  } finally {
+    db.close();
   }
+}
+
+// ---- what a page shows when the file cannot be read -------------------------
+
+/** The block that opens at the first `{` at or after `from`, braces included. */
+function blockAt(src: string, from: number): string {
+  const open = src.indexOf("{", from);
+  if (open === -1) return "";
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(open, i + 1);
+  }
+  return src.slice(open);
+}
+
+/**
+ * What a page's code does when the loader throws: the file whose words the
+ * reader then sees, read out of the catch blocks of the page's component.
+ * Null for a page that does not read the published file.
+ */
+function unreadableOf(root: string, file: string): string | null {
+  const src = fs.readFileSync(path.join(root, file), "utf8");
+  if (!src.includes('from "@/lib/public-artefact"')) return null;
+  const page = src.slice(Math.max(0, src.indexOf("export default")));
+  const shown = new Set<string>();
+  for (const m of page.matchAll(/\bcatch\b/g)) {
+    const block = blockAt(page, m.index);
+    if (/<EmptyState\b/.test(block)) shown.add("components/EmptyState.tsx");
+    if (/\bnotFound\(\)/.test(block)) shown.add("app/not-found.tsx");
+  }
+  return shown.size === 1 ? [...shown][0] : `unclear (${[...shown].join(", ") || "no catch that shows a page"})`;
+}
+
+/** What is wrong between the page table's "File unreadable" column and the pages' code. */
+function unreadableProblems(plan: string, root: string): string[] {
+  const section = sectionOf(plan, PAGES_HEADING);
+  const column = tableHeader(section).indexOf(UNREADABLE_COLUMN);
+  if (column === -1) return [`the plan's page table has no column "${UNREADABLE_COLUMN}"`];
+  const problems: string[] = [];
+  for (const cells of tableRows(section)) {
+    const file = firstSpan(cells[1]);
+    if (!file || !fs.existsSync(path.join(root, file))) continue;
+    const does = unreadableOf(root, file);
+    const says = firstSpan(cells[column]);
+    if (does !== says) {
+      problems.push(
+        `${file}: with the file unreadable the code shows ${does ?? "nothing of its own (it does not read the file)"}, and the plan says ${says ?? "no file"}`
+      );
+    }
+  }
+  return problems;
+}
+
+// ---- the menu's current item ------------------------------------------------
+
+/** Every class the menu's code gives the current item and no other item. */
+function currentItemClasses(src: string): string[] {
+  const out = new Set<string>();
+  const add = (classes: string) => classes.split(/\s+/).forEach((c) => c !== "" && out.add(c));
+  for (const m of src.matchAll(/\bactive\s*\?\s*"([^"]*)"\s*:/g)) add(m[1]);
+  for (const m of src.matchAll(/\{active\s*&&\s*\(\s*<\w+\s+className="([^"]*)"/g)) add(m[1]);
+  return [...out].sort();
+}
+
+/** What is wrong between the plan's paragraph on the current item and the menu's code. */
+function currentItemProblems(plan: string, src: string): string[] {
+  const para = plan.split(/\n[ \t]*\n/).find((p) => p.trimStart().startsWith(CURRENT_LABEL));
+  if (!para) return [`the plan has no paragraph that begins "${CURRENT_LABEL}"`];
+  const problems: string[] = [];
+  const isClassList = (span: string) =>
+    !span.startsWith("/") && !span.startsWith("aria-") && !TREE_DIRS.some((d) => span.startsWith(d + "/"));
+  const named = new Set(codeSpans(para).filter(isClassList).flatMap((span) => span.split(/\s+/)));
+  const given = currentItemClasses(src);
+  for (const c of given) {
+    if (!named.has(c)) problems.push(`${MENU} gives the current item ${c}, and the plan does not name it`);
+  }
+  for (const c of named) {
+    if (!given.includes(c)) problems.push(`the plan names ${c}, which ${MENU} does not give the current item`);
+  }
+  const saysNone = para.replace(/\s+/g, " ").includes("no `aria-current`");
+  const sets = src.includes("aria-current");
+  if (saysNone && sets) problems.push(`the plan says no item carries aria-current, and ${MENU} sets it`);
+  if (!saysNone && !sets) problems.push(`${MENU} sets no aria-current, and the plan does not say so`);
+  return problems;
 }
 
 // ---- the tests --------------------------------------------------------------
 
 const plan = fs.readFileSync(path.join(ROOT, PLAN), "utf8");
-const snapshot = JSON.parse(fs.readFileSync(path.join(ROOT, "public-snapshot.json"), "utf8")) as Json;
+const built = builtFile();
+const menu = fs.readFileSync(path.join(ROOT, MENU), "utf8");
 
 test("every page the plan names is a page under app/, and every page under app/ is in the plan", () => {
   const files = pageFiles(ROOT);
@@ -272,23 +434,82 @@ test("every page the plan names is a page under app/, and every page under app/ 
   assert.deepEqual(pageProblems(plan, ROOT), []);
 });
 
-test("every snapshot field the plan names is in the file, and every field of the file is in the plan", () => {
-  const shape = shapeOf(snapshot);
-  console.log(
-    `fields of the file, each key of a map counted: ${shape.leaves.length}, field rows in the plan: ${tableRows(sectionOf(plan, FIELDS_HEADING)).length}`
-  );
-  assert.ok(shape.leaves.length > 0, "the test read the file");
-  assert.deepEqual(fieldProblems(plan, snapshot), []);
+test("the file this test builds is one the loader takes, with an entry in every list and map the build fills", () => {
+  const file = checkPublicArtefact(built);
+  const lists: [string, unknown[]][] = [
+    ["repos", file.repos],
+    ["activity", file.activity],
+    ["contextCards", file.contextCards],
+    ["usage.byCategory", file.usage.byCategory],
+    ["usage.features", file.usage.features],
+    ["usage.projects", file.usage.projects],
+    ["usage.routines", file.usage.routines],
+    ["summaries", Object.keys(file.summaries)],
+    ["summaryDates", Object.keys(file.summaryDates ?? {})],
+    ["freshness", Object.keys(file.freshness)],
+  ];
+  for (const [name, list] of lists) assert.ok(list.length > 0, `${name} has an entry`);
+  assert.throws(() => checkPublicArtefact({ ...(built as object), zzzPlantedKey: {} }), /does not carry/, "control: the loader refuses a made-up key");
 });
 
-test("a key the plan lists as allowed and absent is allowed by the loader and absent from the file", () => {
-  const keys = allowedAbsentKeys(plan);
-  assert.ok(keys.length > 0, `the plan has a line that begins "${ALLOWED_LABEL}"`);
-  for (const key of keys) {
-    assert.ok(!Object.hasOwn(snapshot as object, key), `${key} is in the file, so it belongs in the field table`);
-    assert.ok(loaderAllows(snapshot, key), `the loader refuses a file that carries ${key}`);
+test("every snapshot field the plan names is one the build on main writes, and every field the build writes is in the plan", () => {
+  const shape = shapeOf(built);
+  console.log(
+    `fields the build writes, each key of a map counted: ${shape.leaves.length}, field rows in the plan: ${fieldRows(plan).rows.length}`
+  );
+  assert.ok(shape.leaves.length > 0, "the test built a file");
+  assert.deepEqual(fieldProblems(plan, built), []);
+});
+
+test("a rebuilt public-snapshot.json cannot fail the plan: the file on main is read and reported, not asserted", () => {
+  // The build always writes summaryDates (lib/snapshot.ts), and the file on
+  // main was built before it did. A file with the key is what the next rebuild
+  // commits, and `built` is such a file: it passes the field check above.
+  assert.ok(Object.hasOwn(built as object, "summaryDates"), "the build writes summaryDates");
+  assert.deepEqual(fieldProblems(plan, built), []);
+
+  // The file on main: printed, and no assertion here or elsewhere takes it.
+  try {
+    const snapshot = JSON.parse(fs.readFileSync(path.join(ROOT, "public-snapshot.json"), "utf8")) as Json;
+    const onMain = fileDifference(plan, snapshot);
+    console.log(`public-snapshot.json does not hold these fields of the plan: ${onMain.notHeld.join(", ") || "none"}`);
+    console.log(`public-snapshot.json holds these fields with no row in the plan: ${onMain.withoutRow.join(", ") || "none"}`);
+  } catch (e) {
+    console.log(`public-snapshot.json was not read: ${e instanceof Error ? e.message : String(e)}`);
   }
-  assert.ok(!loaderAllows(snapshot, "zzzPlantedKey"), "control: the loader refuses a made-up key");
+
+  // The report itself, on files this test makes: one the build wrote, one with every list
+  // and map left empty as a rebuild from an empty store leaves them, and one with a key
+  // the plan does not know.
+  assert.deepEqual(fileDifference(plan, built), { notHeld: [], withoutRow: [] });
+  const emptied = {
+    ...(built as { [key: string]: Json }),
+    repos: [],
+    activity: [],
+    summaries: {},
+    summaryDates: {},
+    contextCards: [],
+  };
+  const fromEmptied = fileDifference(plan, emptied);
+  assert.deepEqual(fromEmptied.withoutRow, [], "an empty list is not a field without a row");
+  for (const field of ["repos[].stars", "activity[].ts", "summaries{}", "summaryDates{}", "contextCards[].claim"]) {
+    assert.ok(fromEmptied.notHeld.includes(field), `the report names ${field}, which an emptied file lacks`);
+  }
+  const grown = { ...(built as { [key: string]: Json }), zzzPlanted: 1 };
+  assert.deepEqual(fileDifference(plan, grown), { notHeld: [], withoutRow: ["zzzPlanted"] });
+});
+
+test("what the plan says each page shows when the file cannot be read is what the page's code does", () => {
+  assert.deepEqual(unreadableProblems(plan, ROOT), []);
+  const seen = new Set(pageFiles(ROOT).map((f) => unreadableOf(ROOT, f)));
+  console.log(`with the file unreadable, the pages show: ${[...seen].map((s) => s ?? "(does not read the file)").join("; ")}`);
+});
+
+test("what the plan says marks the menu's current item is what the menu's code gives it", () => {
+  const given = currentItemClasses(menu);
+  console.log(`classes ${MENU} gives the current item only: ${given.join(" ")}`);
+  assert.ok(given.length > 0, "the test read the menu's code");
+  assert.deepEqual(currentItemProblems(plan, menu), []);
 });
 
 test("the plan states, for each reader, a first-screen need and the page that meets it or none", () => {
@@ -350,18 +571,53 @@ test("control: a field taken out of the plan's inventory, or added to it, is cau
   const row = lines.find((l) => l.startsWith("|") && firstSpan(l.split("|")[1]) === "repos[].stars");
   assert.ok(row, "repos[].stars has a row");
   const without = lines.filter((l) => l !== row).join("\n");
-  assert.deepEqual(fieldProblems(without, snapshot), ["the plan's field table does not name repos[].stars"]);
+  assert.deepEqual(fieldProblems(without, built), ["the plan's field table does not name repos[].stars"]);
 
   const at = lines.indexOf(row);
   const planted = [...lines.slice(0, at), "| `repos[].zzzPlanted` | planted |", ...lines.slice(at)].join("\n");
-  assert.deepEqual(fieldProblems(planted, snapshot), ["the plan names the field repos[].zzzPlanted, which the file does not hold"]);
-  assert.deepEqual(fieldProblems(plan + "\nSee `stats.zzzPlanted`.\n", snapshot), [
-    "the plan names the field stats.zzzPlanted, which the file does not hold",
+  assert.deepEqual(fieldProblems(planted, built), ["the plan names the field repos[].zzzPlanted, which the build does not write"]);
+  assert.deepEqual(fieldProblems(plan + "\nSee `stats.zzzPlanted`.\n", built), [
+    "the plan names the field stats.zzzPlanted, which the build does not write",
   ]);
 
-  // A field added to the file that the plan does not name.
-  const grown = { ...(snapshot as { [key: string]: Json }), zzzPlanted: { inner: 1 } };
+  // A field the build comes to write that the plan does not name.
+  const grown = { ...(built as { [key: string]: Json }), zzzPlanted: { inner: 1 } };
   assert.deepEqual(fieldProblems(plan, grown), ["the plan's field table does not name zzzPlanted.inner"]);
+
+  // The row of the one field the build writes and the file on main was built without.
+  const dates = lines.find((l) => l.startsWith("|") && firstSpan(l.split("|")[1]) === "summaryDates{}");
+  assert.ok(dates, "summaryDates{} has a row");
+  assert.deepEqual(fieldProblems(lines.filter((l) => l !== dates).join("\n"), built), [
+    `the plan's field table does not name summaryDates.${PUBLISHED.slug}`,
+  ]);
+});
+
+test("control: a wrong word on the unreadable file, or on the current item, is caught", () => {
+  // The page of one repository calls notFound() where the four menu pages return the empty state.
+  assert.equal(unreadableOf(ROOT, "app/repo/[slug]/page.tsx"), "app/not-found.tsx");
+  assert.equal(unreadableOf(ROOT, "app/page.tsx"), "components/EmptyState.tsx");
+  assert.equal(unreadableOf(ROOT, "app/not-found.tsx"), null);
+  const lines = plan.split("\n");
+  const at = lines.findIndex((l) => l.startsWith("|") && firstSpan(l.split("|")[2]) === "app/repo/[slug]/page.tsx");
+  assert.ok(at !== -1, "the repository page has a row");
+  const wrong = lines.map((l, i) => (i === at ? l.replace("`app/not-found.tsx`", "`components/EmptyState.tsx`") : l)).join("\n");
+  assert.notEqual(wrong, plan, "the row names app/not-found.tsx");
+  assert.deepEqual(unreadableProblems(wrong, ROOT), [
+    "app/repo/[slug]/page.tsx: with the file unreadable the code shows app/not-found.tsx, and the plan says components/EmptyState.tsx",
+  ]);
+
+  // "Marked by colour only": a paragraph that names the three colours and leaves the bar out.
+  const colours = `${CURRENT_LABEL} The menu sets \`bg-surface-2\`, \`text-text\` and \`text-clay\`, and no \`aria-current\`.`;
+  const missed = currentItemProblems(colours, menu);
+  assert.ok(missed.includes(`${MENU} gives the current item md:block, and the plan does not name it`), missed.join("\n"));
+  assert.ok(missed.includes(`${MENU} gives the current item bg-clay, and the plan does not name it`), missed.join("\n"));
+  // A menu with no bar: the same paragraph is then the whole of it, and one that names a bar is wrong.
+  const noBar = 'active ? "bg-surface-2 text-text" : "text-muted"\n${active ? "text-clay" : "text-faint"}';
+  assert.deepEqual(currentItemProblems(colours, noBar), []);
+  assert.deepEqual(currentItemProblems(colours.replace("`text-clay`", "`text-clay`, a bar `md:block`"), noBar), [
+    `the plan names md:block, which ${MENU} does not give the current item`,
+  ]);
+  assert.deepEqual(currentItemProblems("No such paragraph.", menu), [`the plan has no paragraph that begins "${CURRENT_LABEL}"`]);
 });
 
 test("the plan is a tracked text file, so the reserved-word check reads it", () => {
