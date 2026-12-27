@@ -14,10 +14,12 @@ of the visit says so.
 **The file is older than three things the build does.** The file was built on 2026-08-28,
 120 days before the day of reading. The build on main publishes one row per repository,
 writes null in `repos[].branch`, and writes `summaryDates{}`, the date of each summary that
-has one (`lib/snapshot.ts`). The file holds 53 rows for 40 distinct pairs of `repos[].owner`
-and `repos[].repoName`, a value in `repos[].branch` on all 53 rows, and no `summaryDates`.
-The numbers in this plan are the file's. A rebuilt file changes them, and the counts then
-have to be read again. It does not change the list of fields, which is the build's.
+has one (`lib/snapshot.ts`). The file holds 53 rows for 39 repositories, a value in
+`repos[].branch` on all 53 rows, and no `summaryDates`. A repository is counted as the build
+counts it, by `repos[].owner` and `repos[].repoName` compared in lower case: two rows of the
+file give one name in two letter cases, and they are one repository. The numbers in this
+plan are the file's. A rebuilt file changes them, and the counts then have to be read again.
+It does not change the list of fields, which is the build's.
 
 **How it is checked.** `test/docs/public-pages-plan.test.ts` holds the inventory to the tree:
 every page named here is a page under `app/`, every page under `app/` has a row here, every
@@ -27,10 +29,14 @@ from a file it builds itself out of invented rows, not from `public-snapshot.jso
 is data, and rebuilding it must not fail a test of this plan. The test reads
 `public-snapshot.json` as well and prints the rows it does not hold and the fields it holds
 that have no row; on the day of reading the first list was `summaryDates{}` and the second
-was empty. Two statements about the pages are read out of their code by the same test: the
-column "File unreadable" of the page table, and the paragraph on the menu's current item. A
-page is written by its address (`/repo/[slug]`), a field by its path from the top of the
-file, where `[]` is "each item of this array" and `{}` is "each key of this map". The
+was empty. Three statements about the pages are read out of their code by the same test: the
+column "File unreadable" of the page table, the paragraph on the menu's current item, and
+the labels of item 12 under "What a page says that the file does not hold". The same test
+counts the rows of `public-snapshot.json` and the repositories they stand for, as the build
+groups them, and holds the two places that give the count to it for as long as the file is
+the build of 2026-08-28. A file built later is printed beside the plan's numbers and fails
+nothing. A page is written by its address (`/repo/[slug]`), a field by its path from the top
+of the file, where `[]` is "each item of this array" and `{}` is "each key of this map". The
 reserved-word check in `test/content/internal-words.test.ts` reads this file like every other
 tracked file.
 
@@ -53,7 +59,7 @@ says that the file does not hold".
 | `/repo/[slug]` | `app/repo/[slug]/page.tsx` | developer | A link back, the repository's name, its group, a link to its source, its description, eight facts, the recent commits. No date of the data and no sample notice | `app/not-found.tsx` | 3, 4, 11 |
 | `/activity` | `app/activity/page.tsx` | publisher; newcomer in part | The title, a subtitle, the data line, the sample notice, a repository filter, the count "0 commits in the last 13 weeks" | `components/EmptyState.tsx` | 1, 5, 8, 11 |
 | `/context` | `app/context/page.tsx` | newcomer in part; agent through the file | The title, a subtitle, the data line, the sample notice, the figure "1 stale fact flagged" | `components/EmptyState.tsx` | 1, 2, 8, 11 |
-| `/usage` | `app/usage/page.tsx` | no reader | The title, a subtitle, the data line, the sample notice, six figures | `components/EmptyState.tsx` | 8, 9, 11 |
+| `/usage` | `app/usage/page.tsx` | no reader | The title, a subtitle, the data line, the sample notice, six figures | `components/EmptyState.tsx` | 8, 9, 11, 12 |
 | any unknown address | `app/not-found.tsx` | whoever follows a dead link | "Page not found", one sentence, a link to the home page | does not read the file | 10 |
 
 ### Snapshot fields
@@ -69,7 +75,7 @@ A field marked "agent" alone answers that reader's question and no other reader'
 |---|---|---|---|
 | `generatedAt` | `/`, `/activity`, `/context`, `/usage` | publisher, agent | The "built" age in each header. `/repo/[slug]` does not show it |
 | `stats.lastScanAt` | no page | no reader |  |
-| `stats.repoCount` | `/` | newcomer, agent | Counts rows: the 53 rows stand for 40 repositories (see the top of this plan) |
+| `stats.repoCount` | `/` | newcomer, agent | Counts rows: the 53 rows stand for 39 repositories (see the top of this plan) |
 | `stats.todoCount` | no page | no reader | 0 in the file |
 | `stats.activityCount` | no page | no reader | Repeats the length of `activity` |
 | `stats.publicCount` | `/` | no reader | Equals `stats.repoCount`: every row is public |
@@ -151,13 +157,13 @@ A field marked "agent" alone answers that reader's question and no other reader'
 | `contextMetrics.freshness.unverified` | `/context` | newcomer, agent |  |
 | `contextMetrics.tokensSavedEstimate` | no page | no reader | 0 in the file; the page says it is left out |
 | `contextMetrics.reads` | no page | no reader | 0 in the file; the page says it is left out |
-| `usage.generatedAt` | no page | no reader |  |
+| `usage.generatedAt` | no page | no reader | The time of the build; its day is the last of the 30 days of `usage.spark[]` |
 | `usage.totals.events` | `/usage` | no reader |  |
 | `usage.totals.features` | `/usage` | no reader |  |
 | `usage.totals.sessions` | `/usage` | no reader |  |
 | `usage.totals.activeDays` | `/usage` | no reader |  |
 | `usage.totals.workflowsRun` | `/usage` | no reader |  |
-| `usage.spark[]` | `/usage` | no reader | 30 daily counts |
+| `usage.spark[]` | `/usage` | no reader | 30 daily counts. The 30 days end on the day of the build, not of the visit; the chart calls the last one `today` |
 | `usage.byCategory[].category` | `/usage` | no reader |  |
 | `usage.byCategory[].count` | `/usage` | no reader |  |
 | `usage.features[].feature` | no page | no reader | A key; not shown |
@@ -243,6 +249,12 @@ table, not the loader, is the only list of the fields.
     file; `npm run snapshot` does. `/repo/[slug]` shows the not-found page instead
     (`app/not-found.tsx`): "This page or repository does not exist in this portfolio", said
     of a repository the code could not look up.
+12. **"today" on the chart of `/usage`.** `/usage` draws the 30 daily counts of
+    `usage.spark[]` as the chart "Activity", and `components/UsageCharts.tsx` labels the last
+    count `today` and the count N days before it `-Nd`. The 30 days end on the day of the
+    build (`lib/usage/rollup.ts`), not on the day of the visit. The file holds that day in
+    `usage.generatedAt`: the day it was built, 120 days before the day of reading. The labels
+    are read from the code: the chart is drawn in the browser, and no browser was used.
 
 ### What the file holds that no page says
 

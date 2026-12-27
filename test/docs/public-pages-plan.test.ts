@@ -6,8 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { mergeConfig } from "@/lib/config";
+import { initSchema } from "@/lib/db";
 import { checkPublicArtefact } from "@/lib/public-artefact";
 import { generatePublicSnapshot } from "@/lib/snapshot";
+import { rollupEvents } from "@/lib/usage/rollup";
+import type { ToolEvent } from "@/lib/usage/types";
 import { GIT_ENV } from "../git/env";
 import { FIXTURE_CONFIG, PUBLISHED, fillStore } from "../publish/fixture";
 
@@ -20,14 +23,19 @@ import { FIXTURE_CONFIG, PUBLISHED, fillStore } from "../publish/fixture";
  *  - every snapshot field the plan names is a field the build on main writes,
  *    and every field that build writes has a row in the plan's field table;
  *  - every file the plan names by its path exists;
- *  - what the plan says a page shows when the file cannot be read, and what it
- *    says marks the menu's current item, are read out of the code.
+ *  - what the plan says a page shows when the file cannot be read, what it
+ *    says marks the menu's current item, and what it says the chart of the
+ *    usage page calls its days, are read out of the code;
+ *  - the rows and the repositories the plan counts are those of the build of
+ *    the file it names, counted as the build groups them.
  *
  * "A field the build on main writes" is read from a file this test builds
- * with generatePublicSnapshot from a store of invented rows. No assertion
- * depends on what public-snapshot.json holds on the day: the file is data, a
- * rebuild replaces it, and a rebuild must not turn this test red. The test
- * reads the file and prints how it differs from the plan's table.
+ * with generatePublicSnapshot from a store of invented rows. A rebuild of
+ * public-snapshot.json cannot turn this test red: the file is data, and a
+ * rebuild replaces it. The test prints how the file differs from the plan's
+ * table and asserts nothing of that. The plan's counts are numbers of one
+ * build of the file, which the plan names by its day: they are held to the
+ * file while it is that build, and printed beside it once it is a later one.
  *
  * How the plan writes a name, all in code spans:
  *  - a page by its address, with a leading slash: `/repo/[slug]`. A query or a
@@ -48,6 +56,13 @@ const FIELDS_HEADING = "### Snapshot fields";
 const READERS_HEADING = "### First screen, reader by reader";
 const UNREADABLE_COLUMN = "File unreadable";
 const CURRENT_LABEL = "**The current item.**";
+const SAYS_MORE_HEADING = "### What a page says that the file does not hold";
+const SAYS_MORE_COLUMN = "Says more";
+const BUILT_ON = /\bThe file was built on (\d{4}-\d{2}-\d{2})\b/;
+const ROWS_FOR_REPOSITORIES = /\b(\d+) rows (?:stand )?for (\d+) repositories\b/g;
+const REPO_COUNT_FIELD = "stats.repoCount";
+const DAILY_COUNTS_FIELD = "usage.spark[]";
+const CHART = "components/UsageCharts.tsx";
 const MENU = "components/Sidebar.tsx";
 const NONE_TODAY = "none today";
 const TREE_DIRS = ["app", "bin", "components", "docs", "lib", "scripts", "test"];
@@ -421,11 +436,193 @@ function currentItemProblems(plan: string, src: string): string[] {
   return problems;
 }
 
+// ---- the rows of the file and the repositories they stand for ---------------
+
+/** A row of `repos`, as far as the count of repositories reads it. */
+interface RepoRow {
+  owner: string | null;
+  repoName: string | null;
+}
+
+/** A file, as far as that count reads it. */
+interface CountedFile {
+  generatedAt: string;
+  repos: RepoRow[];
+}
+
+/** Text with every run of white space as one space, so a sentence is read across the lines it is written on. */
+const flat = (text: string): string => text.replace(/\s+/g, " ");
+
+/**
+ * How many repositories `rows` stand for, as the build groups them
+ * (lib/snapshot.ts): rows whose owner and repoName are the same in lower case
+ * are one repository, and a row with either unknown is one of its own.
+ */
+function repositoryCount(rows: RepoRow[]): number {
+  const groups = new Set<string>();
+  let alone = 0;
+  for (const r of rows) {
+    if (r.owner === null || r.repoName === null) alone++;
+    else groups.add(JSON.stringify([r.owner.toLowerCase(), r.repoName.toLowerCase()]));
+  }
+  return groups.size + alone;
+}
+
+/** How many rows the build on main publishes from a store that holds `rows`, each as a public repository in a directory of its own. */
+function publishedCount(rows: RepoRow[]): number {
+  const db = new Database(":memory:");
+  try {
+    initSchema(db);
+    const insert = db.prepare(
+      "INSERT INTO repos (slug, name, path, owner, repoName, visibility, isFork, lastCommitAt) VALUES (?,?,?,?,?,?,?,?)"
+    );
+    rows.forEach((r, i) =>
+      insert.run(`fixture-row-${i}`, `fixture-dir-${i}`, `/x/fixture-dir-${i}`, r.owner, r.repoName, "public", 0, "2026-01-10T00:00:00.000Z")
+    );
+    const owners = [...new Set(rows.map((r) => r.owner).filter((o): o is string => o !== null))];
+    return generatePublicSnapshot({ db, config: mergeConfig({ ...FIXTURE_CONFIG, publicOwners: owners }) }).repos.length;
+  } finally {
+    db.close();
+  }
+}
+
+/** The day the plan says the file it counts was built on, or null. */
+function planFileDay(plan: string): string | null {
+  return BUILT_ON.exec(flat(plan))?.[1] ?? null;
+}
+
+/** Every count of rows and of the repositories they stand for in `text`. */
+function countsIn(text: string): { rows: number; repositories: number }[] {
+  return [...flat(text).matchAll(ROWS_FOR_REPOSITORIES)].map((m) => ({ rows: Number(m[1]), repositories: Number(m[2]) }));
+}
+
+/**
+ * What is wrong between the rows and repositories the plan counts and `file`.
+ * The plan gives the count at its top and in the row of stats.repoCount. Its
+ * numbers are those of one build of the file, which it names by its day. A
+ * file built on a later day is a rebuilt one: the plan does not count it, and
+ * no number of it is wrong.
+ */
+function countProblems(plan: string, file: CountedFile): string[] {
+  const day = planFileDay(plan);
+  if (day === null) return ["the plan does not say on which day the file it counts was built"];
+  const problems: string[] = [];
+  const top = plan.split(/\n## /)[0];
+  const row = plan.split("\n").find((l) => l.startsWith("|") && firstSpan(l.split("|")[1]) === REPO_COUNT_FIELD) ?? "";
+  if (countsIn(top).length === 0) problems.push("the top of the plan does not say how many rows stand for how many repositories");
+  if (countsIn(row).length === 0) problems.push(`the row of ${REPO_COUNT_FIELD} does not say how many rows stand for how many repositories`);
+
+  const fileDay = file.generatedAt.slice(0, 10);
+  if (fileDay < day) problems.push(`the plan counts a file built on ${day}, and the file was built on ${fileDay}, before that day`);
+  if (fileDay !== day) return problems;
+  const rows = file.repos.length;
+  const repositories = repositoryCount(file.repos);
+  for (const said of countsIn(plan)) {
+    if (said.rows !== rows || said.repositories !== repositories) {
+      problems.push(
+        `the plan says ${said.rows} rows for ${said.repositories} repositories, and the file built on ${day} holds ${rows} rows for ${repositories}`
+      );
+    }
+  }
+  return problems;
+}
+
+/** `rows` invented rows that stand for `repositories` repositories, one of them under two spellings when a row is to spare. */
+function inventedRows(rows: number, repositories: number): RepoRow[] {
+  return Array.from({ length: rows }, (_, i) => {
+    const name = `fixture-repo-${i % repositories}`;
+    return { owner: "fixture-org", repoName: i === repositories ? name.toUpperCase() : name };
+  });
+}
+
+// ---- the days of the usage chart --------------------------------------------
+
+/**
+ * The labels the chart's code gives the daily counts it draws: the last
+ * count's, and the others' as the code writes them, with N where it puts how
+ * many days before the last. Null when the code gives no such labels.
+ */
+function chartDayLabels(src: string): { last: string; earlier: string } | null {
+  const m = /label:\s*(\w+)\s*===\s*0\s*\?\s*"([^"]+)"\s*:\s*`([^`]*)`/.exec(src);
+  return m ? { last: m[2], earlier: m[3].replace("${" + m[1] + "}", "N") } : null;
+}
+
+/** The addresses of the pages whose code draws the chart. */
+function chartPages(root: string): string[] {
+  const imported = `from "@/${CHART.replace(/\.tsx$/, "")}"`;
+  return pageFiles(root)
+    .filter((f) => fs.readFileSync(path.join(root, f), "utf8").includes(imported))
+    .map(routeOf)
+    .filter((r): r is string => r !== null);
+}
+
+/** The items of the numbered list under `heading`, each with its number and its text on one line. */
+function numberedItems(plan: string, heading: string): { n: number; text: string }[] {
+  const items: { n: number; text: string }[] = [];
+  for (const line of sectionOf(plan, heading).split("\n")) {
+    const m = /^(\d+)\. (.*)$/.exec(line);
+    if (m) items.push({ n: Number(m[1]), text: m[2] });
+    else if (items.length > 0 && /^\s+\S/.test(line)) items[items.length - 1].text += " " + line.trim();
+  }
+  return items;
+}
+
+/** The plan without item `n` of the numbered list under `heading`. */
+function withoutItem(plan: string, heading: string, n: number): string {
+  const lines = plan.split("\n");
+  const from = lines.indexOf(heading);
+  const start = lines.findIndex((l, i) => i > from && l.startsWith(`${n}. `));
+  if (from === -1 || start === -1) return plan;
+  let end = start + 1;
+  while (end < lines.length && /^\s+\S/.test(lines[end])) end++;
+  return [...lines.slice(0, start), ...lines.slice(end)].join("\n");
+}
+
+/**
+ * What is wrong between the plan's list of what a page says that the file
+ * does not hold and the labels the chart's code gives its days. While the code
+ * gives them, one item of the list names the chart's file, both labels, the
+ * field the chart draws and each page that draws it, and the row of each such
+ * page points to the item. Once the code gives none, no item names the file.
+ */
+function chartDayProblems(plan: string, src: string, pages: string[]): string[] {
+  const labels = chartDayLabels(src);
+  const items = numberedItems(plan, SAYS_MORE_HEADING).filter((i) => codeSpans(i.text).includes(CHART));
+  if (labels === null) {
+    return items.map((i) => `item ${i.n} of the plan names ${CHART}, which gives the days of its chart no label`);
+  }
+  if (items.length === 0) {
+    return [
+      `${CHART} labels the last day of its chart "${labels.last}" and the days before it "${labels.earlier}", and no item under "${SAYS_MORE_HEADING}" names it`,
+    ];
+  }
+  const problems: string[] = [];
+  const item = items[0];
+  const spans = codeSpans(item.text);
+  for (const wanted of [labels.last, labels.earlier, DAILY_COUNTS_FIELD, ...pages]) {
+    if (!spans.includes(wanted)) problems.push(`item ${item.n} of the plan does not name ${wanted}`);
+  }
+  const section = sectionOf(plan, PAGES_HEADING);
+  const column = tableHeader(section).indexOf(SAYS_MORE_COLUMN);
+  for (const cells of tableRows(section)) {
+    const address = firstSpan(cells[0]);
+    if (address === null || !pages.includes(address)) continue;
+    const listed = (cells[column] ?? "").split(",").map((n) => Number(n.trim()));
+    if (!listed.includes(item.n)) {
+      problems.push(`the row of ${address} does not point to item ${item.n} in its column "${SAYS_MORE_COLUMN}"`);
+    }
+  }
+  return problems;
+}
+
 // ---- the tests --------------------------------------------------------------
 
 const plan = fs.readFileSync(path.join(ROOT, PLAN), "utf8");
+const buildBegan = Date.now();
 const built = builtFile();
+const buildEnded = Date.now();
 const menu = fs.readFileSync(path.join(ROOT, MENU), "utf8");
+const chart = fs.readFileSync(path.join(ROOT, CHART), "utf8");
 
 test("every page the plan names is a page under app/, and every page under app/ is in the plan", () => {
   const files = pageFiles(ROOT);
@@ -461,14 +658,14 @@ test("every snapshot field the plan names is one the build on main writes, and e
   assert.deepEqual(fieldProblems(plan, built), []);
 });
 
-test("a rebuilt public-snapshot.json cannot fail the plan: the file on main is read and reported, not asserted", () => {
+test("a rebuilt public-snapshot.json cannot fail the plan: the fields of the file on main are read and reported, not asserted", () => {
   // The build always writes summaryDates (lib/snapshot.ts), and the file on
   // main was built before it did. A file with the key is what the next rebuild
   // commits, and `built` is such a file: it passes the field check above.
   assert.ok(Object.hasOwn(built as object, "summaryDates"), "the build writes summaryDates");
   assert.deepEqual(fieldProblems(plan, built), []);
 
-  // The file on main: printed, and no assertion here or elsewhere takes it.
+  // The file on main: its fields are printed, and no assertion takes them.
   try {
     const snapshot = JSON.parse(fs.readFileSync(path.join(ROOT, "public-snapshot.json"), "utf8")) as Json;
     const onMain = fileDifference(plan, snapshot);
@@ -510,6 +707,81 @@ test("what the plan says marks the menu's current item is what the menu's code g
   console.log(`classes ${MENU} gives the current item only: ${given.join(" ")}`);
   assert.ok(given.length > 0, "the test read the menu's code");
   assert.deepEqual(currentItemProblems(plan, menu), []);
+});
+
+test("the rows and repositories the plan counts are those of the build of the file it names, counted as the build groups them", () => {
+  // The count, held to the build on invented rows: two spellings of one name
+  // and of one owner that differ in letter case only, two rows spelled alike,
+  // one row of its own, and one row with no repoName.
+  const invented: RepoRow[] = [
+    { owner: "fixture-org", repoName: "lantern-rota" },
+    { owner: "fixture-org", repoName: "Lantern-Rota" },
+    { owner: "Fixture-Org", repoName: "tide-table" },
+    { owner: "fixture-org", repoName: "tide-table" },
+    { owner: "fixture-org", repoName: "harbour-log" },
+    { owner: "fixture-org", repoName: "harbour-log" },
+    { owner: "fixture-org", repoName: "quay-ledger" },
+    { owner: "fixture-org", repoName: null },
+  ];
+  assert.equal(publishedCount(invented), 5, "the build publishes one row for each repository");
+  assert.equal(repositoryCount(invented), 5, "and the count of this test is the build's");
+  assert.equal(new Set(invented.map((r) => JSON.stringify(r))).size, 7, "counted as they are spelled, the same rows make seven");
+
+  // The file on main, counted the same way.
+  let file: CountedFile;
+  try {
+    file = checkPublicArtefact(JSON.parse(fs.readFileSync(path.join(ROOT, "public-snapshot.json"), "utf8")));
+  } catch (e) {
+    console.log(`public-snapshot.json was not read: ${e instanceof Error ? e.message : String(e)}`);
+    return;
+  }
+  const day = planFileDay(plan);
+  const fileDay = file.generatedAt.slice(0, 10);
+  const spelled = new Set(file.repos.map((r) => JSON.stringify([r.owner, r.repoName]))).size;
+  console.log(
+    `public-snapshot.json, built on ${fileDay}: ${file.repos.length} rows for ${repositoryCount(file.repos)} repositories, ` +
+      `which are ${spelled} as their rows spell them; ` +
+      `the plan counts the build of ${day ?? "no day"}: ${countsIn(plan).map((c) => `${c.rows} rows for ${c.repositories}`).join(", ") || "no count"}` +
+      (fileDay === day ? "" : ", which this file is not, so the numbers are not compared")
+  );
+  assert.deepEqual(countProblems(plan, file), []);
+});
+
+test("what the plan says the usage chart calls its days is what the chart's code calls them, and they end on the day of the build", () => {
+  const labels = chartDayLabels(chart);
+  const pages = chartPages(ROOT);
+  console.log(
+    `${CHART}, drawn on ${pages.join(", ") || "no page"}, labels the last day ${labels ? `"${labels.last}"` : "nothing"} and the days before it ${labels ? `"${labels.earlier}"` : "nothing"}`
+  );
+  assert.deepEqual(chartDayProblems(plan, chart, pages), []);
+
+  // The 30 counts end on the day of the clock the build reads, which the file
+  // gives in usage.generatedAt, whatever the day the page is read on.
+  const builtOn = new Date("2026-01-10T12:00:00.000Z");
+  const event = (ts: string, i: number): ToolEvent => ({
+    id: `fixture-day-${i}`,
+    sessionId: "fixture-session-days",
+    ts,
+    feature: "Read",
+    category: "file",
+    project: "fixture-org",
+    howInvoked: "direct",
+    paramKeys: [],
+    cwd: null,
+    gitBranch: null,
+  });
+  const usage = rollupEvents(
+    ["2026-01-10T09:00:00Z", "2026-01-06T09:00:00Z", "2026-01-06T10:00:00Z", "2025-12-11T09:00:00Z"].map(event),
+    { public: true, now: builtOn }
+  );
+  assert.equal(usage.generatedAt, builtOn.toISOString());
+  assert.equal(usage.spark.length, 30);
+  assert.equal(usage.spark[29], 1, "the last count is of the day of the build");
+  assert.equal(usage.spark[25], 2, "the count four places before it is of the day four days before the build");
+  assert.equal(usage.spark.reduce((a, b) => a + b, 0), 3, "the day 30 days before the build is not among the 30");
+  // The clock is the build's own: the newest event of the store this test builds from is of January 2026.
+  const at = Date.parse(checkPublicArtefact(built).usage.generatedAt);
+  assert.ok(at >= buildBegan && at <= buildEnded, "usage.generatedAt of a built file is the time of its build");
 });
 
 test("the plan states, for each reader, a first-screen need and the page that meets it or none", () => {
@@ -618,6 +890,127 @@ test("control: a wrong word on the unreadable file, or on the current item, is c
     `the plan names md:block, which ${MENU} does not give the current item`,
   ]);
   assert.deepEqual(currentItemProblems("No such paragraph.", menu), [`the plan has no paragraph that begins "${CURRENT_LABEL}"`]);
+});
+
+test("control: a wrong count of repositories is caught, and a rebuilt file cannot fail the count", () => {
+  // The plan as it is, against invented files built on the day it names.
+  const day = planFileDay(plan);
+  const said = countsIn(plan)[0];
+  assert.ok(day !== null && said !== undefined, "the plan names a day and gives a count");
+  assert.ok(said.rows > said.repositories, "the plan counts more rows than repositories");
+  const builtThatDay = (repositories: number): CountedFile => ({
+    generatedAt: `${day}T09:00:00.000Z`,
+    repos: inventedRows(said.rows, repositories),
+  });
+  assert.deepEqual(countProblems(plan, builtThatDay(said.repositories)), []);
+  // One repository more: what the same rows make when two spellings of one name count as two.
+  const wrong = countProblems(plan, builtThatDay(said.repositories + 1));
+  assert.equal(wrong.length, countsIn(plan).length, wrong.join("\n"));
+  for (const problem of wrong) {
+    assert.equal(
+      problem,
+      `the plan says ${said.rows} rows for ${said.repositories} repositories, and the file built on ${day} holds ${said.rows} rows for ${said.repositories + 1}`
+    );
+  }
+  // A rebuilt file is built on a later day: the plan does not count it, whatever it holds.
+  assert.deepEqual(countProblems(plan, { generatedAt: "2999-01-01T00:00:00.000Z", repos: inventedRows(7, 3) }), []);
+  assert.deepEqual(countProblems(plan, { generatedAt: "2999-01-01T00:00:00.000Z", repos: [] }), []);
+  // A file older than the day the plan names is not the file the plan was made from.
+  assert.deepEqual(countProblems(plan, { generatedAt: "2000-01-01T00:00:00.000Z", repos: [] }), [
+    `the plan counts a file built on ${day}, and the file was built on 2000-01-01, before that day`,
+  ]);
+
+  // A small plan: the count is read at the top and in the row of the field, across a line break.
+  const small = (top: string, row: string) =>
+    [
+      "The file was built on 2026-01-10. " + top,
+      "",
+      "## Inventory",
+      "",
+      FIELDS_HEADING,
+      "",
+      "| Field | Note |",
+      "|---|---|",
+      `| \`${REPO_COUNT_FIELD}\` | ${row} |`,
+      "",
+    ].join("\n");
+  const three: CountedFile = {
+    generatedAt: "2026-01-10T09:00:00.000Z",
+    repos: [
+      { owner: "fixture-org", repoName: "lantern-rota" },
+      { owner: "fixture-org", repoName: "Lantern-Rota" },
+      { owner: "fixture-org", repoName: "tide-table" },
+    ],
+  };
+  assert.deepEqual(countProblems(small("The file holds 3 rows for\n2 repositories.", "the 3 rows stand for 2 repositories"), three), []);
+  assert.deepEqual(countProblems(small("The file holds 3 rows for 2 repositories.", "the 3 rows stand for 3 repositories"), three), [
+    "the plan says 3 rows for 3 repositories, and the file built on 2026-01-10 holds 3 rows for 2",
+  ]);
+  assert.deepEqual(countProblems(small("The file holds 3 rows for 3 distinct pairs.", "the 3 rows stand for 2 repositories"), three), [
+    "the top of the plan does not say how many rows stand for how many repositories",
+  ]);
+  assert.deepEqual(countProblems(small("The file holds 3 rows for 2 repositories.", "counts rows"), three), [
+    `the row of ${REPO_COUNT_FIELD} does not say how many rows stand for how many repositories`,
+  ]);
+  assert.deepEqual(countProblems("The file holds 3 rows for 2 repositories.", three), [
+    "the plan does not say on which day the file it counts was built",
+  ]);
+});
+
+test("control: a plan that leaves the chart's days out, or says more of them than the code does, is caught", () => {
+  // The reading itself, on the code as it is.
+  assert.deepEqual(chartDayLabels(chart), { last: "today", earlier: "-Nd" });
+  const pages = chartPages(ROOT);
+  assert.deepEqual(pages, ["/usage"]);
+
+  // The plan as it is, without its item on the chart.
+  const item = numberedItems(plan, SAYS_MORE_HEADING).find((i) => codeSpans(i.text).includes(CHART));
+  assert.ok(item, "the plan's list has an item that names the chart");
+  const without = withoutItem(plan, SAYS_MORE_HEADING, item.n);
+  assert.equal(numberedItems(without, SAYS_MORE_HEADING).length, numberedItems(plan, SAYS_MORE_HEADING).length - 1);
+  assert.deepEqual(chartDayProblems(without, chart, pages), [
+    `${CHART} labels the last day of its chart "today" and the days before it "-Nd", and no item under "${SAYS_MORE_HEADING}" names it`,
+  ]);
+
+  // A small plan: each thing the item has to name, and the pointer from the page's row.
+  const small = (text: string, saysMore: string) =>
+    [
+      PAGES_HEADING,
+      "",
+      `| Address | File | ${SAYS_MORE_COLUMN} |`,
+      "|---|---|---|",
+      `| \`/usage\` | \`app/usage/page.tsx\` | ${saysMore} |`,
+      "",
+      SAYS_MORE_HEADING,
+      "",
+      "1. **Another thing.** Words about `/usage`.",
+      `2. ${text}`,
+      "   A second line of the same item.",
+      "",
+    ].join("\n");
+  const full = `**The days.** \`/usage\` draws \`${DAILY_COUNTS_FIELD}\`, and \`${CHART}\` calls the last \`today\` and the others \`-Nd\`.`;
+  assert.deepEqual(chartDayProblems(small(full, "1, 2"), chart, pages), []);
+  assert.deepEqual(chartDayProblems(small(full, "1"), chart, pages), [
+    `the row of /usage does not point to item 2 in its column "${SAYS_MORE_COLUMN}"`,
+  ]);
+  assert.deepEqual(chartDayProblems(small(full.replace("`today`", "by a word"), "1, 2"), chart, pages), [
+    "item 2 of the plan does not name today",
+  ]);
+  assert.deepEqual(chartDayProblems(small(full.replace("`-Nd`", "by a number"), "1, 2"), chart, pages), [
+    "item 2 of the plan does not name -Nd",
+  ]);
+  assert.deepEqual(chartDayProblems(small(full.replace(`\`${DAILY_COUNTS_FIELD}\``, "the counts"), "1, 2"), chart, pages), [
+    `item 2 of the plan does not name ${DAILY_COUNTS_FIELD}`,
+  ]);
+
+  // A chart that writes each day as its date: an item that still says "today" says more than the code does.
+  const dated = chart.replace(/label:\s*\w+\s*===\s*0[^\n]*/, "label: dayOf(i) });");
+  assert.notEqual(dated, chart, "the chart's code has the line that labels a day");
+  assert.equal(chartDayLabels(dated), null);
+  assert.deepEqual(chartDayProblems(small(full, "1, 2"), dated, pages), [
+    `item 2 of the plan names ${CHART}, which gives the days of its chart no label`,
+  ]);
+  assert.deepEqual(chartDayProblems(small("**Yet another thing.** Words.", "1"), dated, pages), []);
 });
 
 test("the plan is a tracked text file, so the reserved-word check reads it", () => {
